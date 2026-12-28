@@ -1,0 +1,80 @@
+import type { MediaItem } from '@iptv/contracts';
+
+const FALLBACK_LOGO =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" rx="8" fill="#1e2530"/><circle cx="20" cy="20" r="7" fill="none" stroke="#4f8cff" stroke-width="2"/><path d="M8 32 L20 20 L32 32" fill="none" stroke="#4f8cff" stroke-width="2"/></svg>',
+  );
+
+interface ItemRowProps {
+  item: MediaItem;
+  selected: boolean;
+  showSeriesMeta: boolean;
+  onSelect: (item: MediaItem) => void;
+  onToggleFavorite: (item: MediaItem) => void;
+}
+
+function formatSeasonEpisode(season: number, episode: number): string {
+  return `T${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
+}
+
+export function ItemRow({ item, selected, showSeriesMeta, onSelect, onToggleFavorite }: ItemRowProps) {
+  return (
+    <div
+      className={`item-row${selected ? ' selected' : ''}`}
+      data-testid="catalog-row"
+      data-category={item.category}
+      data-favorite={item.isFavorite ? 'true' : 'false'}
+      role="button"
+      tabIndex={0}
+      aria-pressed={selected}
+      onClick={() => onSelect(item)}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onSelect(item);
+        }
+      }}
+    >
+      {item.tvgLogo ? (
+        <img
+          className="item-logo"
+          src={item.tvgLogo}
+          alt=""
+          loading="lazy"
+          onError={(event) => {
+            event.currentTarget.src = FALLBACK_LOGO;
+          }}
+        />
+      ) : (
+        <span className="item-logo placeholder" aria-hidden="true">
+          {item.category === 'movie' ? '🎬' : item.category === 'series' ? '📺' : '📡'}
+        </span>
+      )}
+      <span className="item-text">
+        <span className="item-title">{item.title}</span>
+        {showSeriesMeta && item.seriesMeta ? (
+          <span className="item-series">
+            {item.seriesMeta.seriesName}
+            {item.seriesMeta.season != null && item.seriesMeta.episode != null
+              ? ` • ${formatSeasonEpisode(item.seriesMeta.season, item.seriesMeta.episode)}`
+              : ''}
+          </span>
+        ) : null}
+      </span>
+      <span className="item-group">{item.groupTitle}</span>
+      <button
+        type="button"
+        className="fav-toggle"
+        aria-pressed={item.isFavorite}
+        aria-label={item.isFavorite ? `Remover ${item.title} dos favoritos` : `Adicionar ${item.title} aos favoritos`}
+        onClick={(event) => {
+          event.stopPropagation();
+          onToggleFavorite(item);
+        }}
+      >
+        {item.isFavorite ? '★' : '☆'}
+      </button>
+    </div>
+  );
+}
