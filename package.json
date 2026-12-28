@@ -1,0 +1,20 @@
+{
+  "name": "iptv-windows-player",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Aplicativo desktop Windows (Electron + React + mpv) para leitura e reprodução de playlists M3U/M3U8",
+  "workspaces": [
+    "packages/contracts",
+    "apps/backend",
+    "apps/frontend"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "test:be": "npm run test --workspace=apps/backend --if-present",
+    "test:fe": "npm run test --workspace=apps/frontend --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present",
+    "dev": "echo \"Bootstrap pendente: @tech-lead deve coordenar a configuracao inicial de Electron + Vite em apps/backend e apps/frontend\" && exit 1"
+  }
+}

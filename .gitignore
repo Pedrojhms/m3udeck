@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+out/
+release/
+build/
+*.tsbuildinfo
+
+# Local runtime & user data
+.env
+.env.local
+*.db
+*.db-wal
+*.db-shm
+*.log
+coverage/
+
+# Bundled external binaries (downloaded during build/setup)
+resources/bin/mpv/*.exe
+resources/bin/mpv/*.dll
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
