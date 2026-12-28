@@ -1,4 +1,4 @@
-import type { MediaCategory, MediaItem, PlaylistSource } from '@iptv/contracts';
+import type { MediaCategory, MediaItem, PlayerViewportBounds, PlaylistSource } from '@iptv/contracts';
 
 export interface MockOptions {
   /** Total de itens gerados no catálogo demo (padrão 320). */
@@ -12,6 +12,14 @@ export interface MockOptions {
   /** Caminho retornado por `playlists.pickLocalFile()` e `player.pickBinaryPath()`. */
   pickFilePath?: string | null;
   pickBinaryPathValue?: string | null;
+  /** Duração reportada ao reproduzir (VOD). `null` simula canal ao vivo (sem seek). Padrão 3600. */
+  durationSec?: number | null;
+  /** Milissegundos entre o estado `loading` e `playing` após `play()`. Padrão 0. */
+  playLoadingMs?: number;
+  /** Quando definido, o próximo `play()` falha com esta mensagem (consumida na primeira tentativa). */
+  failPlayWith?: string;
+  /** Callback invocado a cada `player.setViewport()` (permite asserções de sincronização). */
+  viewportListener?: (bounds: PlayerViewportBounds) => void;
 }
 
 export const DEMO_SOURCE_ID = 'src-demo';

@@ -9,6 +9,7 @@ import type {
   MediaItem,
   PlayMediaRequest,
   PlayerState,
+  PlayerViewportBounds,
   PlaylistSource,
   SyncPlaylistResult,
   UpdatePlaylistSourceInput,
@@ -53,6 +54,10 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
   let binaryPath = options.binaryPath ?? (engineAvailable ? 'C:\\Tools\\mpv\\mpv.exe' : null);
   const pickFilePath = options.pickFilePath ?? 'C:\\Users\\demo\\Downloads\\nova-playlist.m3u8';
   const pickBinary = options.pickBinaryPathValue ?? 'C:\\Tools\\mpv\\mpv.exe';
+  const durationSec = options.durationSec === undefined ? 3600 : options.durationSec;
+  const playLoadingMs = options.playLoadingMs ?? 0;
+  let failPlayWith = options.failPlayWith;
+  const viewportListener = options.viewportListener;
 
   const sources: PlaylistSource[] = makeDemoSources();
   const items: MediaItem[] = generateDemoItems(DEMO_SOURCE_ID, itemCount, onlyCategory);
@@ -250,17 +255,35 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
       },
 
       async play(request: PlayMediaRequest): Promise<void> {
+        if (failPlayWith != null) {
+          const message = failPlayWith;
+          failPlayWith = undefined; // falha única: a nova tentativa (retry) funciona.
+          playerState.errorMessage = message;
+          playerState.status = 'error';
+          emitState();
+          return;
+        }
         playerState.currentItemId = request.itemId;
         playerState.currentTitle = request.title;
         playerState.positionSec = request.startPositionSec ?? 0;
-        playerState.durationSec = 3600;
+        playerState.durationSec = durationSec;
         playerState.errorMessage = null;
-        playerState.status = engineAvailable && binaryPath != null ? 'playing' : 'missing_binary';
+        playerState.status = engineAvailable && binaryPath != null ? 'loading' : 'missing_binary';
         playerState.tracks = [
           { id: 1, type: 'audio', title: 'Áudio original', lang: 'por', selected: true },
           { id: 2, type: 'sub', title: 'Legendas', lang: 'por', selected: false },
         ];
         emitState();
+        if (playerState.status === 'loading') {
+          const itemId = request.itemId;
+          setTimeout(() => {
+            // Só avança se o mesmo item ainda estiver carregando (stop/replay no meio cancela).
+            if (playerState.currentItemId === itemId && playerState.status === 'loading') {
+              playerState.status = 'playing';
+              emitState();
+            }
+          }, playLoadingMs);
+        }
       },
 
       async pause(): Promise<void> {
@@ -309,8 +332,9 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
         emitState();
       },
 
-      async setViewport(): Promise<void> {
-        // No Marco 1 o renderer não mede a janela do mpv; noop tipado.
+      async setViewport(bounds: PlayerViewportBounds): Promise<void> {
+        // Registra a última bounds medida pelo renderer para asserções de teste.
+        viewportListener?.(bounds);
       },
 
       async getState(): Promise<PlayerState> {

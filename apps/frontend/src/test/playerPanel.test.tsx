@@ -75,4 +75,30 @@ describe('painel do player', () => {
     });
     expect(screen.getByTestId('stop-btn')).toBeDisabled();
   });
+
+  it('fluxo guiado de missing_binary: diagnóstico, re-diagnóstico e caminho manual destravam o motor', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByTestId('missing-binary-warning');
+    // O painel mostra o estado do diagnóstico (sem caminho configurado + motivo).
+    const diag = screen.getByTestId('diagnostics-info');
+    expect(diag).toHaveTextContent('Nenhum caminho configurado.');
+    expect(diag).toHaveTextContent('Binário mpv.exe não encontrado.');
+
+    // Re-diagnóstico sem mudança: o aviso continua.
+    await user.click(screen.getByTestId('re-diagnose-btn'));
+    expect(screen.getByTestId('missing-binary-warning')).toBeInTheDocument();
+
+    // Caminho manual: botão desabilitado vazio, habilita ao digitar.
+    const input = screen.getByTestId('binary-path-input');
+    expect(screen.getByTestId('use-path-btn')).toBeDisabled();
+    await user.type(input, 'C:\\Tools\\mpv\\mpv.exe');
+    await user.click(screen.getByTestId('use-path-btn'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('missing-binary-warning')).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId('player-status')).toHaveTextContent('idle');
+  });
 });
