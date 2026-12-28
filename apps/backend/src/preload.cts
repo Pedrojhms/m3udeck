@@ -1,0 +1,78 @@
+// Preload (sandboxed): compilado para CommonJS (.cjs) pelo tsconfig NodeNext.
+// Constants espelham `@iptv/contracts` (src/ipc.ts); a equivalência é verificada
+// pelo teste `ipc-constants.test.ts` para evitar divergência Main↔Preload.
+import type { IptvBridgeApi, PlayerState } from '@iptv/contracts';
+import { contextBridge, ipcRenderer } from 'electron';
+
+const IPTV_API_GLOBAL_KEY = 'iptvApi';
+
+const IPC_CHANNELS = {
+  PLAYLIST_LIST_SOURCES: 'iptv:playlist:list-sources',
+  PLAYLIST_ADD_SOURCE: 'iptv:playlist:add-source',
+  PLAYLIST_UPDATE_SOURCE: 'iptv:playlist:update-source',
+  PLAYLIST_REMOVE_SOURCE: 'iptv:playlist:remove-source',
+  PLAYLIST_SYNC_SOURCE: 'iptv:playlist:sync-source',
+  PLAYLIST_PICK_LOCAL_FILE: 'iptv:playlist:pick-local-file',
+  CATALOG_QUERY: 'iptv:catalog:query',
+  CATALOG_GROUPS: 'iptv:catalog:groups',
+  CATALOG_TOGGLE_FAVORITE: 'iptv:catalog:toggle-favorite',
+  PLAYER_DIAGNOSTICS: 'iptv:player:diagnostics',
+  PLAYER_SET_BINARY_PATH: 'iptv:player:set-binary-path',
+  PLAYER_PICK_BINARY: 'iptv:player:pick-binary',
+  PLAYER_PLAY: 'iptv:player:play',
+  PLAYER_PAUSE: 'iptv:player:pause',
+  PLAYER_RESUME: 'iptv:player:resume',
+  PLAYER_STOP: 'iptv:player:stop',
+  PLAYER_SEEK: 'iptv:player:seek',
+  PLAYER_SET_VOLUME: 'iptv:player:set-volume',
+  PLAYER_SET_MUTED: 'iptv:player:set-muted',
+  PLAYER_SELECT_TRACK: 'iptv:player:select-track',
+  PLAYER_SET_VIEWPORT: 'iptv:player:set-viewport',
+  PLAYER_GET_STATE: 'iptv:player:get-state',
+  PLAYER_STATE_CHANGED: 'iptv:player:state-changed',
+} as const;
+
+const api: IptvBridgeApi = {
+  playlists: {
+    listSources: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYLIST_LIST_SOURCES),
+    addSource: (input) => ipcRenderer.invoke(IPC_CHANNELS.PLAYLIST_ADD_SOURCE, input),
+    updateSource: (sourceId, patch) =>
+      ipcRenderer.invoke(IPC_CHANNELS.PLAYLIST_UPDATE_SOURCE, sourceId, patch),
+    removeSource: (sourceId) => ipcRenderer.invoke(IPC_CHANNELS.PLAYLIST_REMOVE_SOURCE, sourceId),
+    syncSource: (sourceId) => ipcRenderer.invoke(IPC_CHANNELS.PLAYLIST_SYNC_SOURCE, sourceId),
+    pickLocalFile: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYLIST_PICK_LOCAL_FILE),
+  },
+  catalog: {
+    query: (query) => ipcRenderer.invoke(IPC_CHANNELS.CATALOG_QUERY, query),
+    listGroups: (category, sourceId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.CATALOG_GROUPS, category, sourceId),
+    toggleFavorite: (itemId) => ipcRenderer.invoke(IPC_CHANNELS.CATALOG_TOGGLE_FAVORITE, itemId),
+  },
+  player: {
+    getDiagnostics: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_DIAGNOSTICS),
+    setBinaryPath: (binaryPath) => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_SET_BINARY_PATH, binaryPath),
+    pickBinaryPath: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_PICK_BINARY),
+    play: (request) => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_PLAY, request),
+    pause: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_PAUSE),
+    resume: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_RESUME),
+    stop: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_STOP),
+    seek: (positionSec) => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_SEEK, positionSec),
+    setVolume: (volume) => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_SET_VOLUME, volume),
+    setMuted: (muted) => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_SET_MUTED, muted),
+    selectTrack: (type, trackId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.PLAYER_SELECT_TRACK, type, trackId),
+    setViewport: (bounds) => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_SET_VIEWPORT, bounds),
+    getState: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_GET_STATE),
+    onStateChanged: (listener) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, state: PlayerState): void => {
+        listener(state);
+      };
+      ipcRenderer.on(IPC_CHANNELS.PLAYER_STATE_CHANGED, wrapped);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.PLAYER_STATE_CHANGED, wrapped);
+      };
+    },
+  },
+};
+
+contextBridge.exposeInMainWorld(IPTV_API_GLOBAL_KEY, api);

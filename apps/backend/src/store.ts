@@ -1,0 +1,129 @@
+import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
+import path from 'node:path';
+import type { MediaItem, PlaylistSource } from '@iptv/contracts';
+
+export interface HistoryRecord {
+  lastWatchedAt: string;
+  lastPositionSec?: number;
+}
+
+function atomicWrite(file: string, data: string): void {
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmp, data, 'utf8');
+  renameSync(tmp, file);
+}
+
+/**
+ * Persistência estruturada em diretório configurável (ADR-002):
+ * fontes, catálogo (NDJSON), favoritos e histórico.
+ * Em runtime usa `app.getPath('userData')`; em testes, `os.tmpdir()` isolado.
+ */
+export class Store {
+  readonly dir: string;
+  private readonly sourcesFile: string;
+  private readonly catalogFile: string;
+  private readonly favoritesFile: string;
+  private readonly historyFile: string;
+
+  constructor(dir: string) {
+    this.dir = dir;
+    mkdirSync(dir, { recursive: true });
+    this.sourcesFile = path.join(dir, 'sources.json');
+    this.catalogFile = path.join(dir, 'catalog.ndjson');
+    this.favoritesFile = path.join(dir, 'favorites.json');
+    this.historyFile = path.join(dir, 'history.json');
+  }
+
+  loadSources(): PlaylistSource[] {
+    if (!existsSync(this.sourcesFile)) return [];
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(this.sourcesFile, 'utf8'));
+      return Array.isArray(parsed) ? (parsed as PlaylistSource[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  saveSources(sources: PlaylistSource[]): void {
+    atomicWrite(this.sourcesFile, JSON.stringify(sources, null, 2));
+  }
+
+  loadItems(): MediaItem[] {
+    if (!existsSync(this.catalogFile)) return [];
+    const items: MediaItem[] = [];
+    for (const line of readFileSync(this.catalogFile, 'utf8').split('\n')) {
+      const trimmed = line.trim();
+      if (trimmed.length === 0) continue;
+      try {
+        items.push(JSON.parse(trimmed) as MediaItem);
+      } catch {
+        // linha corrompida: ignora sem abortar
+      }
+    }
+    return items;
+  }
+
+  /** Substitui todos os itens de uma fonte (re-sincronização). IDs determinísticos preservam favoritos/histórico. */
+  replaceItemsForSource(sourceId: string, items: MediaItem[]): void {
+    const others = this.loadItems().filter((item) => item.sourceId !== sourceId);
+    const all = [...others, ...items];
+    const data = all.map((item) => JSON.stringify(item)).join('\n');
+    atomicWrite(this.catalogFile, data.length > 0 ? `${data}\n` : '');
+  }
+
+  removeItemsForSource(sourceId: string): void {
+    const others = this.loadItems().filter((item) => item.sourceId !== sourceId);
+    const data = others.map((item) => JSON.stringify(item)).join('\n');
+    atomicWrite(this.catalogFile, data.length > 0 ? `${data}\n` : '');
+  }
+
+  loadFavorites(): Set<string> {
+    if (!existsSync(this.favoritesFile)) return new Set();
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(this.favoritesFile, 'utf8'));
+      return new Set(Array.isArray(parsed) ? (parsed as string[]) : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  saveFavorites(favorites: Set<string>): void {
+    atomicWrite(this.favoritesFile, JSON.stringify([...favorites]));
+  }
+
+  toggleFavorite(itemId: string): boolean {
+    const favorites = this.loadFavorites();
+    if (favorites.has(itemId)) {
+      favorites.delete(itemId);
+    } else {
+      favorites.add(itemId);
+    }
+    this.saveFavorites(favorites);
+    return favorites.has(itemId);
+  }
+
+  loadHistory(): Record<string, HistoryRecord> {
+    if (!existsSync(this.historyFile)) return {};
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(this.historyFile, 'utf8'));
+      return parsed !== null && typeof parsed === 'object'
+        ? (parsed as Record<string, HistoryRecord>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+
+  saveHistory(history: Record<string, HistoryRecord>): void {
+    atomicWrite(this.historyFile, JSON.stringify(history, null, 2));
+  }
+
+  recordWatch(itemId: string, at: string, positionSec?: number): void {
+    const history = this.loadHistory();
+    history[itemId] =
+      positionSec !== undefined
+        ? { lastWatchedAt: at, lastPositionSec: positionSec }
+        : { lastWatchedAt: at };
+    this.saveHistory(history);
+  }
+}
