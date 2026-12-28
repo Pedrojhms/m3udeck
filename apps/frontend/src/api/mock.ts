@@ -49,7 +49,7 @@ function matchesSearch(item: MediaItem, search: string): boolean {
 export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
   const itemCount = options.itemCount ?? DEFAULT_ITEM_COUNT;
   const onlyCategory = options.onlyCategory;
-  const engineAvailable = options.engineAvailable ?? true;
+  let engineAvailable = options.engineAvailable ?? true;
   let binaryPath = options.binaryPath ?? (engineAvailable ? 'C:\\Tools\\mpv\\mpv.exe' : null);
   const pickFilePath = options.pickFilePath ?? 'C:\\Users\\demo\\Downloads\\nova-playlist.m3u8';
   const pickBinary = options.pickBinaryPathValue ?? 'C:\\Tools\\mpv\\mpv.exe';
@@ -95,6 +95,10 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
     const source = sources.find((candidate) => candidate.id === id);
     if (!source) throw new Error(`Fonte não encontrada: ${id}`);
     return source;
+  }
+
+  function enabledSourceIdSet(): Set<string> {
+    return new Set(sources.filter((source) => source.enabled).map((source) => source.id));
   }
 
   function regenerateForSource(sourceId: string, count: number, hint: string): MediaItem[] {
@@ -178,7 +182,8 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
       async query(query: CatalogQuery): Promise<CatalogPage> {
         const limit = clampLimit(query.limit);
         const offset = Math.max(0, query.offset ?? 0);
-        let filtered = items;
+        const enabledSourceIds = enabledSourceIdSet();
+        let filtered = items.filter((item) => enabledSourceIds.has(item.sourceId));
         if (query.category) filtered = filtered.filter((item) => item.category === query.category);
         if (query.sourceId) filtered = filtered.filter((item) => item.sourceId === query.sourceId);
         if (query.groupTitle) {
@@ -198,8 +203,10 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
       },
 
       async listGroups(category?: MediaCategory, sourceId?: string): Promise<GroupSummary[]> {
+        const enabledSourceIds = enabledSourceIdSet();
         const counts = new Map<string, { category: MediaCategory; count: number }>();
         for (const item of items) {
+          if (!enabledSourceIds.has(item.sourceId)) continue;
           if (category && item.category !== category) continue;
           if (sourceId && item.sourceId !== sourceId) continue;
           const key = `${item.category}\u0000${item.groupTitle}`;
@@ -230,6 +237,8 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
 
       async setBinaryPath(path: string | null): Promise<EngineDiagnostics> {
         binaryPath = path;
+        // Definir (ou limpar) o caminho atualiza a disponibilidade efetiva do motor.
+        engineAvailable = path != null;
         playerState.engineBinaryPath = path;
         if (path != null && playerState.status === 'missing_binary') playerState.status = 'idle';
         emitState();

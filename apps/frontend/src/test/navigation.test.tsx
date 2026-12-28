@@ -42,6 +42,11 @@ describe('navegação por categoria', () => {
     for (const row of seriesRows) {
       expect(row).toHaveAttribute('data-category', 'series');
     }
+
+    // seriesMeta (nome da série + T01E01) deve aparecer organizado na seção Séries.
+    const meta = seriesRows[0]!.querySelector('.item-series')?.textContent ?? '';
+    expect(meta).toMatch(/T\d{2}E\d{2}/);
+    expect(meta.length).toBeGreaterThan('T01E01'.length);
   });
 
   it('mostra apenas favoritos na seção Favoritos', async () => {

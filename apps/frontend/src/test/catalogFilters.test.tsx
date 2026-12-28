@@ -59,4 +59,44 @@ describe('busca e filtro por grupo', () => {
 
     await screen.findByTestId('catalog-empty');
   });
+
+  it('filtra por fonte: grupos e itens refletem apenas a fonte selecionada', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findAllByTestId('catalog-row');
+    const sourceFilter = screen.getByLabelText('Filtrar por fonte');
+    const groupFilter = screen.getByLabelText('Filtrar por grupo');
+    await waitFor(() => {
+      expect(within(groupFilter).getAllByRole('option').length).toBeGreaterThan(1);
+    });
+
+    // A fonte local demo ainda não tem itens: grupos ficam vazios e catálogo esvazia.
+    await user.selectOptions(sourceFilter, 'Demo Local (arquivo)');
+    await waitFor(() => {
+      expect(within(groupFilter).getAllByRole('option')).toHaveLength(1);
+    });
+    await screen.findByTestId('catalog-empty');
+
+    await user.selectOptions(sourceFilter, 'Demo Remota (URL)');
+    await waitFor(() => {
+      expect(within(groupFilter).getAllByRole('option').length).toBeGreaterThan(1);
+    });
+  });
+
+  it('esconde itens de fonte desabilitada no catálogo', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole('button', { name: /Gerenciar Playlists/ }));
+    await screen.findByTestId('add-form');
+    const firstCard = screen.getAllByTestId('source-card')[0]!;
+    await user.click(within(firstCard).getByTestId('source-enabled'));
+    await waitFor(() => {
+      expect(within(screen.getAllByTestId('source-card')[0]!).getByTestId('source-enabled')).not.toBeChecked();
+    });
+
+    await user.click(screen.getByRole('button', { name: /Canais ao vivo/ }));
+    await screen.findByTestId('catalog-empty');
+  });
 });

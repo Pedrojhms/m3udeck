@@ -77,9 +77,12 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect }: 
     let cancelled = false;
     const category = section === 'live' || section === 'movie' || section === 'series' ? section : undefined;
     bridge.catalog
-      .listGroups(category)
+      .listGroups(category, sourceId || undefined)
       .then((result) => {
-        if (!cancelled) setGroups(result);
+        if (cancelled) return;
+        setGroups(result);
+        // Se o grupo selecionado não existe mais na lista (ex.: trocou a fonte), limpa o filtro.
+        setGroupTitle((current) => (current && !result.some((group) => group.name === current) ? '' : current));
       })
       .catch(() => {
         if (!cancelled) setGroups([]);
@@ -87,16 +90,45 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect }: 
     return () => {
       cancelled = true;
     };
-  }, [bridge, section]);
+  }, [bridge, section, sourceId]);
+
+  // Em Favoritos/Recentes (sem categoria fixa) o mesmo grupo pode existir em
+  // categorias distintas: agrega por nome para evitar <option> duplicadas.
+  const groupOptions = useMemo(() => {
+    const categorized = section === 'live' || section === 'movie' || section === 'series';
+    if (categorized) {
+      return groups.map((group) => ({ name: group.name, count: group.count }));
+    }
+    const aggregated = new Map<string, number>();
+    for (const group of groups) {
+      aggregated.set(group.name, (aggregated.get(group.name) ?? 0) + group.count);
+    }
+    return [...aggregated.entries()]
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'pt-BR'));
+  }, [groups, section]);
 
   const toggleFavorite = useCallback(
     async (item: MediaItem) => {
-      const result = await bridge.catalog.toggleFavorite(item.id);
-      setItems((previous) =>
-        previous.map((candidate) => (candidate.id === item.id ? { ...candidate, isFavorite: result.isFavorite } : candidate)),
-      );
+      try {
+        const result = await bridge.catalog.toggleFavorite(item.id);
+        if (section === 'favorites' && !result.isFavorite) {
+          // Na visão Favoritos, desfavoritar remove o item da lista e ajusta a contagem.
+          setItems((previous) => previous.filter((candidate) => candidate.id !== item.id));
+          setTotal((previous) => Math.max(0, previous - 1));
+        } else {
+          setItems((previous) =>
+            previous.map((candidate) =>
+              candidate.id === item.id ? { ...candidate, isFavorite: result.isFavorite } : candidate,
+            ),
+          );
+        }
+      } catch (error) {
+        setErrorMessage(error instanceof Error ? error.message : String(error));
+        setStatus('error');
+      }
     },
-    [bridge],
+    [bridge, section],
   );
 
   const showSeriesMeta = section === 'series';
@@ -126,8 +158,8 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect }: 
             onChange={(event) => setGroupTitle(event.target.value)}
           >
             <option value="">Todos os grupos</option>
-            {groups.map((group) => (
-              <option key={`${group.category}:${group.name}`} value={group.name}>
+            {groupOptions.map((group) => (
+              <option key={group.name} value={group.name}>
                 {group.name} ({group.count})
               </option>
             ))}

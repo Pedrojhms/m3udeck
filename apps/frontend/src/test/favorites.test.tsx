@@ -36,4 +36,25 @@ describe('favoritos', () => {
     await screen.findAllByTestId('catalog-row');
     expect(screen.getByText(title)).toBeInTheDocument();
   });
+
+  it('desfavoritar na aba Favoritos remove o item e decrementa a contagem', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findAllByTestId('catalog-row');
+    await user.click(screen.getByRole('button', { name: /Favoritos/ }));
+    await screen.findByRole('heading', { name: 'Favoritos' });
+
+    const rows = await screen.findAllByTestId('catalog-row');
+    const countBefore = screen.getByTestId('catalog-count').textContent;
+    const firstTitle = rows[0]!.querySelector('.item-title')?.textContent ?? '';
+    expect(firstTitle.length).toBeGreaterThan(0);
+
+    await user.click(within(rows[0]!).getByRole('button', { name: /Remover .* dos favoritos/ }));
+
+    await waitFor(() => {
+      expect(screen.queryByText(firstTitle)).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId('catalog-count').textContent).not.toBe(countBefore);
+  });
 });

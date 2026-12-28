@@ -67,9 +67,13 @@ export function PlaylistsManager({ bridge, sources, onChanged }: PlaylistsManage
   };
 
   const pickLocalFile = async () => {
-    const path = await bridge.playlists.pickLocalFile();
-    if (path) {
-      setForm((previous) => ({ ...previous, kind: 'file', location: path }));
+    try {
+      const path = await bridge.playlists.pickLocalFile();
+      if (path) {
+        setForm((previous) => ({ ...previous, kind: 'file', location: path }));
+      }
+    } catch (error) {
+      setMessage({ tone: 'error', text: error instanceof Error ? error.message : String(error) });
     }
   };
 
@@ -90,12 +94,17 @@ export function PlaylistsManager({ bridge, sources, onChanged }: PlaylistsManage
     }
   };
 
-  const patch = async (sourceId: string, patchInput: Parameters<IptvBridgeApi['playlists']['updateSource']>[1]) => {
+  const patch = async (
+    sourceId: string,
+    patchInput: Parameters<IptvBridgeApi['playlists']['updateSource']>[1],
+  ): Promise<boolean> => {
     try {
       await bridge.playlists.updateSource(sourceId, patchInput);
       onChanged();
+      return true;
     } catch (error) {
       setMessage({ tone: 'error', text: error instanceof Error ? error.message : String(error) });
+      return false;
     }
   };
 
@@ -208,7 +217,16 @@ export function PlaylistsManager({ bridge, sources, onChanged }: PlaylistsManage
                 defaultValue={source.name}
                 onBlur={(event) => {
                   const next = event.target.value.trim();
-                  if (next && next !== source.name) void patch(source.id, { name: next });
+                  if (!next) {
+                    // Nome vazio: restaura o valor atual para não dessincronizar o input.
+                    event.target.value = source.name;
+                    return;
+                  }
+                  if (next !== source.name) {
+                    void patch(source.id, { name: next }).then((ok) => {
+                      if (!ok) event.target.value = source.name;
+                    });
+                  }
                 }}
               />
               <span className={`source-kind kind-${source.kind}`}>{source.kind === 'url' ? 'URL' : 'Arquivo'}</span>

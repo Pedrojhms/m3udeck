@@ -48,10 +48,15 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
   };
 
   const chooseBinary = async () => {
-    const path = await bridge.player.pickBinaryPath();
-    if (path) {
-      const next = await bridge.player.setBinaryPath(path);
-      onDiagnostics(next);
+    setError(null);
+    try {
+      const path = await bridge.player.pickBinaryPath();
+      if (path) {
+        const next = await bridge.player.setBinaryPath(path);
+        onDiagnostics(next);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -100,7 +105,12 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
         <button type="button" data-testid="pause-btn" disabled={!isPlaying && !isPaused} onClick={() => void run(() => (isPaused ? bridge.player.resume() : bridge.player.pause()))}>
           {isPaused ? 'Retomar' : 'Pausar'}
         </button>
-        <button type="button" data-testid="stop-btn" disabled={status === 'idle'} onClick={() => void run(() => bridge.player.stop())}>
+        <button
+          type="button"
+          data-testid="stop-btn"
+          disabled={status === 'idle' || status === 'missing_binary'}
+          onClick={() => void run(() => bridge.player.stop())}
+        >
           Parar
         </button>
       </div>
