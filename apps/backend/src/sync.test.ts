@@ -135,4 +135,51 @@ describe('SyncService', () => {
     expect(itemAfter.isFavorite).toBe(true);
     expect(first.source.id).toBe(second.source.id);
   });
+
+  it('deduplica entradas repetidas pelo ID determinístico', async () => {
+    const file = path.join(dir, 'dup.m3u');
+    writeFileSync(
+      file,
+      [
+        '#EXTM3U',
+        '#EXTINF:-1,Dup',
+        'https://stream.example/dup.m3u8',
+        '#EXTINF:-1,Dup',
+        'https://stream.example/dup.m3u8',
+        '#EXTINF:-1,Unico',
+        'https://stream.example/uni.m3u8',
+      ].join('\n'),
+      'utf8',
+    );
+    const source = baseSource({ kind: 'file', location: file });
+    store.saveSources([source]);
+    const result = await sync.syncSource(source);
+    expect(result.parsedCount).toBe(2);
+    expect(result.warningsCount).toBe(1); // duplicata contabilizada como aviso
+    const items = store.loadItems();
+    expect(items).toHaveLength(2);
+    expect(new Set(items.map((i) => i.id)).size).toBe(2);
+  });
+
+  it('sync não sobrescreve edições concorrentes de updateSource', async () => {
+    const file = path.join(dir, 'lenta.m3u');
+    writeFileSync(
+      file,
+      ['#EXTM3U', '#EXTINF:-1,Canal Lento', 'https://stream.example/lento.m3u8'].join('\n'),
+      'utf8',
+    );
+    const source = baseSource({ kind: 'file', location: file, name: 'Original' });
+    store.saveSources([source]);
+    // Edição concorrente durante o "download": renomeia e desabilita a fonte.
+    const editing = store.loadSources()[0]!;
+    editing.name = 'Renomeada';
+    editing.enabled = false;
+    store.saveSources([editing]);
+    await sync.syncSource(source);
+    const persisted = store.loadSources()[0]!;
+    expect(persisted.name).toBe('Renomeada');
+    expect(persisted.enabled).toBe(false);
+    expect(persisted.lastSyncedAt).not.toBeNull();
+    expect(persisted.itemCount).toBe(1);
+  });
 });

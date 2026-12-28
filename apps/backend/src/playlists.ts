@@ -10,20 +10,22 @@ import { Store } from './store.js';
 import { SyncService } from './sync.js';
 
 function validateLocation(input: CreatePlaylistSourceInput): void {
+  const location = input.location.trim();
   if (input.kind === 'url') {
     let url: URL;
     try {
-      url = new URL(input.location);
+      url = new URL(location);
     } catch {
-      throw new Error(`URL inválida: ${input.location}`);
+      throw new Error(`URL inválida: ${location}`);
     }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-      throw new Error(`Playlist remota deve ser HTTP/HTTPS: ${input.location}`);
+      throw new Error(`Playlist remota deve ser HTTP/HTTPS: ${location}`);
     }
   } else {
-    const location = input.location;
     const isAbsolute =
-      (/^[A-Za-z]:[\\/]/.test(location) || location.startsWith('\\\\') || location.startsWith('/'));
+      (/^[A-Za-z]:[\\/]/.test(location) ||
+        location.startsWith('\\\\') ||
+        location.startsWith('/'));
     if (!isAbsolute) {
       throw new Error(`Arquivo local deve ser um caminho absoluto: ${location}`);
     }

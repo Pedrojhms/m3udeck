@@ -39,7 +39,13 @@ export class CatalogService {
   private loadMergedItems(): MediaItem[] {
     const favorites = this.store.loadFavorites();
     const history = this.store.loadHistory();
-    return this.store.loadItems().map((item) => {
+    const disabledSourceIds = new Set(
+      this.store.loadSources().filter((source) => !source.enabled).map((source) => source.id),
+    );
+    return this.store
+      .loadItems()
+      .filter((item) => !disabledSourceIds.has(item.sourceId))
+      .map((item) => {
       const merged: MediaItem = { ...item, isFavorite: favorites.has(item.id) };
       const record = history[item.id];
       if (record !== undefined) {
@@ -64,7 +70,12 @@ export class CatalogService {
     }
     if (query.groupTitle !== undefined) {
       const group = query.groupTitle.toLowerCase();
-      items = items.filter((item) => item.groupTitle.toLowerCase() === group);
+      items = items.filter(
+        (item) =>
+          item.groupTitle.toLowerCase() === group ||
+          // Rótulo devolvido por listGroups para itens sem grupo.
+          (group === '(sem grupo)' && item.groupTitle.length === 0),
+      );
     }
     if (query.search !== undefined && query.search.trim().length > 0) {
       items = items.filter((item) => matchesSearch(item, query.search!.trim()));

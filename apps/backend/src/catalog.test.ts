@@ -124,4 +124,37 @@ describe('CatalogService', () => {
     expect(catalog.toggleFavorite(id)).toEqual({ itemId: id, isFavorite: true });
     expect(catalog.toggleFavorite(id)).toEqual({ itemId: id, isFavorite: false });
   });
+
+  it("filtra pelo rótulo '(Sem grupo)' devolvido por listGroups", async () => {
+    const file = path.join(dir, 'sem-grupo.m3u');
+    writeFileSync(
+      file,
+      ['#EXTM3U', '#EXTINF:-1,Sem Grupo', 'https://stream.example/sg.m3u8'].join('\n'),
+      'utf8',
+    );
+    const source = makeSource('s3', file);
+    store.saveSources([...store.loadSources(), source]);
+    await new SyncService(store).syncSource(source);
+
+    const groups = catalog.listGroups();
+    const semGrupo = groups.find((g) => g.name === '(Sem grupo)');
+    expect(semGrupo).toBeDefined();
+    expect(semGrupo!.count).toBe(1);
+
+    const page = catalog.query({ groupTitle: '(Sem grupo)' });
+    expect(page.total).toBe(1);
+    expect(page.items[0]!.title).toBe('Sem Grupo');
+  });
+
+  it('esconde itens de fontes desabilitadas (enabled: false)', async () => {
+    await seed();
+    const sources = store.loadSources();
+    const s2 = sources.find((s) => s.id === 's2')!;
+    s2.enabled = false;
+    store.saveSources(sources);
+
+    expect(catalog.query({ limit: 500 }).total).toBe(3); // s1 intacto, s2 oculto
+    expect(catalog.query({ sourceId: 's2' }).total).toBe(0);
+    expect(catalog.listGroups().find((g) => g.name === 'Esportes')).toBeUndefined();
+  });
 });

@@ -1,3 +1,4 @@
+import type { MediaTrack, PlayerState } from '@iptv/contracts';
 import { describe, expect, it } from 'vitest';
 import { PlayerStub } from './player-stub.js';
 
@@ -73,5 +74,58 @@ describe('PlayerStub (Marco 1)', () => {
     // injeta tracks via estado interno não exposto: usa selectTrack sobre lista vazia
     await player.selectTrack('audio', 1);
     expect(player.getState().tracks).toHaveLength(0);
+  });
+
+  it('selectTrack preserva trilhas do outro tipo', async () => {
+    const player = new PlayerStub();
+    player.setBinaryPath('C:\\tools\\mpv.exe');
+    type StubInternals = { state: { tracks: MediaTrack[] } };
+    (player as unknown as StubInternals).state.tracks = [
+      { id: 1, type: 'audio', lang: 'por', selected: true },
+      { id: 2, type: 'sub', lang: 'eng', selected: true },
+    ];
+    await player.selectTrack('audio', 2);
+    let tracks = player.getState().tracks;
+    // Trilha 'audio' id 1 desmarcada; id 2 (audio) marcada; 'sub' id 2 preservada.
+    expect(tracks.find((t) => t.id === 1)!.selected).toBe(false);
+    expect(tracks.find((t) => t.id === 2)!.selected).toBe(true);
+    // Selecionar outra trilha do tipo 'sub' não afeta a trilha 'audio' marcada.
+    await player.selectTrack('sub', 2);
+    tracks = player.getState().tracks;
+    expect(tracks.find((t) => t.id === 2)!.selected).toBe(true);
+    expect(tracks.find((t) => t.id === 1)!.selected).toBe(false);
+  });
+
+  it('emite mudança de estado para os listeners a cada mutação', async () => {
+    const player = new PlayerStub();
+    const emitted: PlayerState[] = [];
+    const unsubscribe = player.onChange((state) => emitted.push(state));
+
+    player.setBinaryPath('C:\\tools\\mpv.exe');
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]!.status).toBe('idle');
+
+    await player.play({ itemId: 'i1', title: 'Canal', streamUrl: 'https://x/y.m3u8' });
+    expect(emitted).toHaveLength(2);
+
+    await player.setVolume(50);
+    await player.setMuted(true);
+    await player.seek(10);
+    await player.stop();
+    expect(emitted).toHaveLength(6);
+    expect(emitted[5]!.status).toBe('idle');
+    expect(emitted[5]!.currentItemId).toBeNull();
+
+    // Remove o listener: mutações seguintes não são notificadas.
+    unsubscribe();
+    await player.setVolume(10);
+    expect(emitted).toHaveLength(6);
+  });
+
+  it('getState devolve cópias defensivas (trilhas clonadas)', () => {
+    const player = new PlayerStub();
+    const state = player.getState();
+    state.volume = 10;
+    expect(player.getState().volume).toBe(80);
   });
 });

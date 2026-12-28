@@ -118,19 +118,63 @@ describe('parseExtendedM3u', () => {
   it('sanitiza headers EXTVLCOPT contra CRLF injection e flags', () => {
     const text = [
       '#EXTM3U',
-      '#EXTVLCOPT:http-user-agent=Malicioso\r\nX-Injected: sim',
+      '#EXTVLCOPT:http-user-agent=Malicioso\r\n#EXTVLCOPT:http-referrer=https://ok.example',
+      '#EXTINF:-1,Canal',
+      'https://stream.example/canal.m3u8',
+    ].join('\n');
+    // O valor com CRLF é dividido em duas diretivas válidas; nenhum dos valores
+    // contém \r\n e o referrer legítimo é aplicado.
+    const result = parseExtendedM3u(text);
+    expect(result.warningsCount).toBe(0);
+    expect(result.entries).toHaveLength(1);
+    const entry = result.entries[0]!;
+    expect(entry.headers?.userAgent).toBe('Malicioso');
+    expect(entry.headers?.referrer).toBe('https://ok.example');
+  });
+
+  it('rejeita valores EXTVLCOPT iniciados por "-" (flag injection)', () => {
+    const text = [
+      '#EXTM3U',
       '#EXTVLCOPT:http-referrer=-flag-injection',
       '#EXTINF:-1,Canal',
       'https://stream.example/canal.m3u8',
     ].join('\n');
-    // A linha EXTVLCOPT com quebra de linha vira duas linhas no split; a primeira
-    // tem valor sem CRLF (ok), a segunda ('X-Injected: sim') é diretiva desconhecida.
     const result = parseExtendedM3u(text);
+    expect(result.warningsCount).toBe(1);
+    expect(result.entries[0]!.headers).toBeUndefined();
+  });
+
+  it('entrada rejeitada não vaza metadados para a próxima entrada', () => {
+    const text = [
+      '#EXTM3U',
+      '#EXTINF:-1 group-title="Vazamento",Rejeitada',
+      '#EXTVLCOPT:http-user-agent=UA',
+      'ftp://stream.example/x.ts',
+      '#EXTINF:-1,Proxima',
+      'https://stream.example/ok.m3u8',
+    ].join('\n');
+    const result = parseExtendedM3u(text);
+    expect(result.warningsCount).toBe(1);
     expect(result.entries).toHaveLength(1);
     const entry = result.entries[0]!;
-    expect(entry.headers?.userAgent).toBe('Malicioso');
-    expect(entry.headers?.referrer).toBeUndefined(); // '-flag-injection' rejeitado
-    expect(result.warningsCount).toBeGreaterThanOrEqual(2);
+    expect(entry.title).toBe('Proxima');
+    expect(entry.groupTitle).toBe('');
+    expect(entry.headers).toBeUndefined();
+  });
+
+  it('suporta quebras de linha CR-only', () => {
+    const text = '#EXTM3U\r#EXTINF:-1,Canal CR\rhttps://stream.example/cr.m3u8\r';
+    const result = parseExtendedM3u(text);
+    expect(result.warningsCount).toBe(0);
+    expect(result.entries).toHaveLength(1);
+    expect(result.entries[0]!.title).toBe('Canal CR');
+  });
+
+  it('rejeita URL http/https malformada (hostname vazio)', () => {
+    const text = ['#EXTM3U', '#EXTINF:-1,Malformada', 'http://'].join('\n');
+    const result = parseExtendedM3u(text);
+    expect(result.warningsCount).toBe(1);
+    expect(result.entries).toHaveLength(0);
   });
 
   it('aceita caminhos locais quando allowLocalPaths está ativo', () => {

@@ -8,7 +8,7 @@ export interface HistoryRecord {
 }
 
 function atomicWrite(file: string, data: string): void {
-  const tmp = `${file}.tmp`;
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmp, data, 'utf8');
   renameSync(tmp, file);
 }

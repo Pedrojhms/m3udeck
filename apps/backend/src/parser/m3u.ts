@@ -54,7 +54,15 @@ function titleFromUrl(url: string): string {
 
 function validateStreamUrl(raw: string, allowLocalPaths: boolean): { ok: boolean; reason?: string } {
   if (raw.startsWith('-')) return { ok: false, reason: 'URL iniciada por "-" (argument injection)' };
-  if (/^https?:\/\//i.test(raw)) return { ok: true };
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.hostname.length === 0) return { ok: false, reason: 'URL http/https malformada' };
+      return { ok: true };
+    } catch {
+      return { ok: false, reason: 'URL http/https malformada' };
+    }
+  }
   if (allowLocalPaths) {
     if (/^file:\/\//i.test(raw)) return { ok: true };
     if (/^[A-Za-z]:[\\/]/.test(raw)) return { ok: true }; // caminho absoluto Windows
@@ -129,7 +137,7 @@ export function parseExtendedM3u(text: string, options: ParseOptions = {}): Pars
   const entries: ParsedEntry[] = [];
 
   const normalized = text.replace(/^\uFEFF/, ''); // UTF-8 BOM
-  const lines = normalized.split(/\r?\n/); // CRLF/LF/CR
+  const lines = normalized.split(/\r\n|\r|\n/); // CRLF/LF/CR-only
 
   let pending: (PendingEntry & { title?: string }) | null = null;
 
@@ -137,8 +145,9 @@ export function parseExtendedM3u(text: string, options: ParseOptions = {}): Pars
     const urlCheck = validateStreamUrl(urlLine, allowLocalPaths);
     if (!urlCheck.ok) {
       warnings.count += 1;
-      // Linha de URL malformada não descarta o estado acumulado (EXTINF/EXTGRP/EXTVLCOPT),
-      // que continua valendo para a próxima URL válida.
+      // Entrada descartada é isolada: o estado acumulado (EXTINF/EXTGRP/EXTVLCOPT)
+      // não vaza para a próxima entrada válida.
+      pending = null;
       return;
     }
     const title =
