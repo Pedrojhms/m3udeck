@@ -1,7 +1,7 @@
 ---
 name: contract-change
-description: "Protocolo contract-first para propor, aprovar e versionar alterações em packages/contracts/ sem quebrar Backend ou Frontend."
-version: 1.2.0
+description: "Protocolo contract-first para propor, aprovar e versionar alterações em packages/contracts/ usando agy CLI no Tech Lead sem quebrar Backend ou Frontend."
+version: 1.3.0
 platforms: [windows, linux, macos]
 ---
 
@@ -17,7 +17,11 @@ A pasta `packages/contracts/` é de propriedade exclusiva do Tech Lead. Implemen
    - **Proposta objetiva:** tipo/campo/canal sugerido
    - **Impacto no outro lado:** afeta Backend Dev, Frontend Dev ou ambos?
 
-## Como o Tech Lead executa a mudança
+## Como o Tech Lead executa a mudança (via `agy` CLI)
 1. Avalie o impacto em Backend e Frontend e mantenha retrocompatibilidade quando possível.
-2. Atualize `packages/contracts/` diretamente na `main`, revise `git diff packages/contracts/`, rode `npm run typecheck` e faça commit limpo (`feat(contracts): ...`).
-3. Publique o novo `<commit-sha>` no Group Chat avisando os implementadores afetados para fazerem `git rebase main` (ou `git merge main`) em suas worktrees antes de seguir.
+2. Na raiz do repositório (`F:\Dev\iptv-windows-player`, branch `main`), atualize o contrato via Antigravity CLI:
+   ```powershell
+   agy -p "Atualize apenas packages/contracts/ para atender: <PROPOSTA>. Mantenha compatibilidade e tipos estritos conforme docs/adr/*." --mode accept-edits --model gemini-4-neon-high --settings "C:\Users\jpedr\AppData\Local\hermes\profiles\tech-lead\agy-tech-lead-settings.json" --print-timeout 240s
+   ```
+3. Revise `git diff packages/contracts/`, rode `npm run typecheck` e faça commit limpo (`feat(contracts): ...`).
+4. Publique o novo `<commit-sha>` no Group Chat avisando os implementadores afetados para fazerem `git rebase main` (ou `git merge main`) em suas worktrees antes de seguir.
