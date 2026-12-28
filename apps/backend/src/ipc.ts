@@ -8,17 +8,17 @@ import type {
   UpdatePlaylistSourceInput,
 } from '@iptv/contracts';
 import { CatalogService } from './catalog.js';
+import type { IPlayerEngine } from './player-engine.js';
 import { PlaylistService } from './playlists.js';
-import { PlayerStub } from './player-stub.js';
 
 export interface IpcDependencies {
   playlists: PlaylistService;
   catalog: CatalogService;
-  player: PlayerStub;
+  player: IPlayerEngine;
 }
 
 /**
- * Registra todos os handlers IPC (Playlists/Catálogo + stub seguro de Player).
+ * Registra todos os handlers IPC (Playlists/Catálogo + motor nativo de Player).
  * O preload expõe apenas `IptvBridgeApi`; nenhum `ipcRenderer` cru vaza.
  */
 export function registerIpcHandlers(deps: IpcDependencies): void {

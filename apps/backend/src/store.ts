@@ -7,6 +7,10 @@ export interface HistoryRecord {
   lastPositionSec?: number;
 }
 
+export interface PlayerSettings {
+  mpvBinaryPath?: string | null;
+}
+
 function atomicWrite(file: string, data: string): void {
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmp, data, 'utf8');
@@ -24,6 +28,7 @@ export class Store {
   private readonly catalogFile: string;
   private readonly favoritesFile: string;
   private readonly historyFile: string;
+  private readonly settingsFile: string;
 
   constructor(dir: string) {
     this.dir = dir;
@@ -32,6 +37,7 @@ export class Store {
     this.catalogFile = path.join(dir, 'catalog.ndjson');
     this.favoritesFile = path.join(dir, 'favorites.json');
     this.historyFile = path.join(dir, 'history.json');
+    this.settingsFile = path.join(dir, 'settings.json');
   }
 
   loadSources(): PlaylistSource[] {
@@ -125,5 +131,19 @@ export class Store {
         ? { lastWatchedAt: at, lastPositionSec: positionSec }
         : { lastWatchedAt: at };
     this.saveHistory(history);
+  }
+
+  loadSettings(): PlayerSettings {
+    if (!existsSync(this.settingsFile)) return {};
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(this.settingsFile, 'utf8'));
+      return parsed !== null && typeof parsed === 'object' ? (parsed as PlayerSettings) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  saveSettings(settings: PlayerSettings): void {
+    atomicWrite(this.settingsFile, JSON.stringify(settings, null, 2));
   }
 }

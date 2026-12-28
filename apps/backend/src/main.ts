@@ -5,10 +5,11 @@ import { IPC_CHANNELS } from '@iptv/contracts';
 import { CatalogService } from './catalog.js';
 import type { IpcDependencies } from './ipc.js';
 import { registerIpcHandlers } from './ipc.js';
+import { MpvPlayerEngine } from './player-engine.js';
 import { PlaylistService } from './playlists.js';
-import { PlayerStub } from './player-stub.js';
 import { Store } from './store.js';
 import { SyncService } from './sync.js';
+import { ElectronViewportHost } from './viewport-host.js';
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -16,13 +17,29 @@ function resolveStoreDir(): string {
   return path.join(app.getPath('userData'), 'iptv-data');
 }
 
+/** Diretórios onde procurar `bin/mpv/mpv.exe` (ADR-001: resources empacotado). */
+function resolveResourcesDirs(): string[] {
+  const dirs = new Set<string>();
+  if (app.isPackaged) {
+    dirs.add(process.resourcesPath);
+  }
+  dirs.add(app.getAppPath());
+  // Em dev, o repositório raiz fica dois níveis acima de apps/backend.
+  dirs.add(path.resolve(moduleDir, '..', '..', '..'));
+  return [...dirs];
+}
+
 function createServices(): IpcDependencies {
   const store = new Store(resolveStoreDir());
   const sync = new SyncService(store);
   const playlists = new PlaylistService(store, sync);
   const catalog = new CatalogService(store);
-  const player = new PlayerStub();
-  // Toda mutação do stub é emitida para as janelas abertas (canal PLAYER_STATE_CHANGED).
+  const player = new MpvPlayerEngine({
+    store,
+    resourcesDirs: resolveResourcesDirs(),
+    viewport: new ElectronViewportHost(),
+  });
+  // Toda mutação do motor é emitida para as janelas abertas (canal PLAYER_STATE_CHANGED).
   player.onChange((state) => {
     for (const win of BrowserWindow.getAllWindows()) {
       win.webContents.send(IPC_CHANNELS.PLAYER_STATE_CHANGED, state);
@@ -73,10 +90,13 @@ async function createWindow(services: IpcDependencies): Promise<BrowserWindow> {
   return win;
 }
 
+let currentServices: IpcDependencies | null = null;
+
 void app.whenReady().then(async () => {
   // Serviços e handlers IPC registrados uma única vez (fora de createWindow),
   // evitando canal duplicado quando `activate` recria a janela.
   const services = createServices();
+  currentServices = services;
   registerIpcHandlers(services);
 
   await createWindow(services);
@@ -90,4 +110,13 @@ void app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => {
   app.quit();
+});
+
+// Encerramento limpo do processo mpv filho (ADR-001 Segurança): nunca deixa
+// zumbis no Windows. `dispose` envia `quit` pelo IPC e mata o processo se necessário.
+app.on('before-quit', () => {
+  const player = currentServices?.player;
+  if (player !== undefined) {
+    void player.dispose();
+  }
 });

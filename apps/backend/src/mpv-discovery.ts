@@ -1,0 +1,101 @@
+import { existsSync, statSync } from 'node:fs';
+import path from 'node:path';
+import type { SpawnFn } from './spawn.js';
+
+/**
+ * Descoberta do binário `mpv.exe` (ADR-001):
+ * (1) caminho configurado pelo usuário, (2) `resources/bin/mpv/mpv.exe`,
+ * (3) `mpv.exe` no PATH do Windows. Sem candidato → `missing_binary`.
+ */
+
+export type BinarySource = 'config' | 'resources' | 'path';
+
+export interface DiscoveryInput {
+  configuredPath: string | null;
+  /** Diretórios raiz onde procurar `bin/mpv/mpv.exe` (ex.: resources do Electron). */
+  resourcesDirs: string[];
+  env: NodeJS.ProcessEnv;
+  fileExists?: (candidate: string) => boolean;
+}
+
+export interface DiscoveryResult {
+  binaryPath: string | null;
+  source: BinarySource | null;
+}
+
+const MPV_EXECUTABLE = 'mpv.exe';
+
+function defaultFileExists(candidate: string): boolean {
+  try {
+    return existsSync(candidate) && statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function discoverMpvBinary(input: DiscoveryInput): DiscoveryResult {
+  const exists = input.fileExists ?? defaultFileExists;
+
+  if (input.configuredPath !== null && input.configuredPath.length > 0) {
+    if (exists(input.configuredPath)) {
+      return { binaryPath: input.configuredPath, source: 'config' };
+    }
+  }
+
+  for (const dir of input.resourcesDirs) {
+    const candidate = path.join(dir, 'bin', 'mpv', MPV_EXECUTABLE);
+    if (exists(candidate)) {
+      return { binaryPath: candidate, source: 'resources' };
+    }
+  }
+
+  const pathEntries = (input.env.PATH ?? '')
+    .split(path.delimiter)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  for (const entry of pathEntries) {
+    const candidate = path.join(entry, MPV_EXECUTABLE);
+    if (exists(candidate)) {
+      return { binaryPath: candidate, source: 'path' };
+    }
+  }
+
+  return { binaryPath: null, source: null };
+}
+
+/** Executa `mpv.exe --version` (shell:false) e retorna a primeira linha, ou null. */
+export function probeMpvVersion(binaryPath: string, spawnFn: SpawnFn): Promise<string | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let child: ReturnType<SpawnFn>;
+    try {
+      child = spawnFn(binaryPath, ['--version'], { shell: false, windowsHide: true, stdio: 'pipe' });
+    } catch {
+      resolve(null);
+      return;
+    }
+    const finish = (value: string | null): void => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      }
+    };
+    const timer = setTimeout(() => {
+      child.kill();
+      finish(null);
+    }, 5000);
+    let stdout = '';
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      stdout += String(chunk);
+    });
+    child.on('error', () => finish(null));
+    child.on('close', () => {
+      const firstLine = stdout
+        .split('\n')
+        .map((line) => line.trim())
+        .find((line) => line.length > 0);
+      finish(firstLine ?? null);
+    });
+  });
+}
