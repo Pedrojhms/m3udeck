@@ -26,6 +26,13 @@ export interface CreatePlaylistSourceInput {
   autoRefresh?: boolean;
 }
 
+export interface UpdatePlaylistSourceInput {
+  name?: string;
+  categoryHint?: PlaylistCategoryHint;
+  enabled?: boolean;
+  autoRefresh?: boolean;
+}
+
 export interface StreamHttpHeaders {
   userAgent?: string;
   referrer?: string;

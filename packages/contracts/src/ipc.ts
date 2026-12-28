@@ -6,6 +6,7 @@ import type {
   MediaCategory,
   PlaylistSource,
   SyncPlaylistResult,
+  UpdatePlaylistSourceInput,
 } from './playlist.js';
 import type {
   EngineDiagnostics,
@@ -14,10 +15,13 @@ import type {
   PlayMediaRequest,
 } from './player.js';
 
+export const IPTV_API_GLOBAL_KEY = 'iptvApi' as const;
+
 export const IPC_CHANNELS = {
   // Playlists & Catalog
   PLAYLIST_LIST_SOURCES: 'iptv:playlist:list-sources',
   PLAYLIST_ADD_SOURCE: 'iptv:playlist:add-source',
+  PLAYLIST_UPDATE_SOURCE: 'iptv:playlist:update-source',
   PLAYLIST_REMOVE_SOURCE: 'iptv:playlist:remove-source',
   PLAYLIST_SYNC_SOURCE: 'iptv:playlist:sync-source',
   PLAYLIST_PICK_LOCAL_FILE: 'iptv:playlist:pick-local-file',
@@ -28,6 +32,7 @@ export const IPC_CHANNELS = {
   // Native Player (mpv)
   PLAYER_DIAGNOSTICS: 'iptv:player:diagnostics',
   PLAYER_SET_BINARY_PATH: 'iptv:player:set-binary-path',
+  PLAYER_PICK_BINARY: 'iptv:player:pick-binary',
   PLAYER_PLAY: 'iptv:player:play',
   PLAYER_PAUSE: 'iptv:player:pause',
   PLAYER_RESUME: 'iptv:player:resume',
@@ -47,6 +52,7 @@ export interface IptvBridgeApi {
   playlists: {
     listSources(): Promise<PlaylistSource[]>;
     addSource(input: CreatePlaylistSourceInput): Promise<PlaylistSource>;
+    updateSource(sourceId: string, patch: UpdatePlaylistSourceInput): Promise<PlaylistSource>;
     removeSource(sourceId: string): Promise<void>;
     syncSource(sourceId: string): Promise<SyncPlaylistResult>;
     pickLocalFile(): Promise<string | null>;
@@ -59,6 +65,7 @@ export interface IptvBridgeApi {
   player: {
     getDiagnostics(): Promise<EngineDiagnostics>;
     setBinaryPath(binaryPath: string | null): Promise<EngineDiagnostics>;
+    pickBinaryPath(): Promise<string | null>;
     play(request: PlayMediaRequest): Promise<void>;
     pause(): Promise<void>;
     resume(): Promise<void>;
