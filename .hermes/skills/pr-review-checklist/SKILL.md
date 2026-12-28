@@ -29,5 +29,15 @@ Use esta skill em toda revisão de entrega. Classifique cada falha estritamente 
 - [ ] Listas grandes (10.000+ itens) não travam o Main nem o Renderer (paginação/filtro eficiente + lista virtualizada na UI).
 - [ ] Ausência de `mpv.exe` retorna estado `missing_binary` tratável pela UI (sem exceção não tratada).
 
-## 4. Saída Obrigatória
+## 4. Execução via Claude Code CLI (`@reviewer-qa`)
+Execute a partir da **raiz da worktree** em revisão (modo somente leitura, sem histórico acumulado):
+
+```powershell
+"" | claude -p "Revise o diff desta branch contra main seguindo .hermes.md, docs/adr/* e .hermes/skills/pr-review-checklist/SKILL.md. Spec: <RESUMO_DA_SPEC>. Separe BLOCKER de NITPICK com arquivo:linha e emita veredito APPROVED ou CHANGES_REQUESTED." --tools "Read,Grep,Glob,Bash" --permission-mode dontAsk --allowedTools "Read,Grep,Glob,Bash(git log *),Bash(git diff *),Bash(git show *),Bash(git status*),Bash(npm run *),Bash(npm test*)" --no-session-persistence
+```
+
+- Nunca adicione `Edit`, `Write` ou `--dangerously-skip-permissions`.
+- Se o `claude` falhar (quota/auth/erro de execução), reporte o erro bruto e não aprove a entrega.
+
+## 5. Saída Obrigatória
 Emita sempre o veredito no formato do `.hermes.md` (`APPROVED`, `CHANGES_REQUESTED` ou `ESCALATED` na 3ª rodada), anexando o SHA revisado e a saída resumida dos comandos realmente executados.
