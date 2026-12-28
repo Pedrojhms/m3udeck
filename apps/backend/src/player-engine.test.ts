@@ -955,6 +955,30 @@ describe('MpvPlayerEngine', () => {
     expect(state.currentItemId).toBeNull();
     expect(state.tracks).toEqual([]);
   });
+
+  // ------------------------------------------------------------ rodada 4
+
+  it('idle-active pós end-file não sobrescreve ended nem error (NB-2)', async () => {
+    // com --idle=yes o mpv real emite idle-active=true logo após todo end-file;
+    // o estado final do arquivo não pode cair para idle depois disso.
+    const harness = await makeHarness();
+    await playAndLoad(harness);
+    const server = lastServer(harness);
+    server.pushEvent({ event: 'end-file', reason: 'eof' });
+    await waitFor(() => harness.engine.getState().status === 'ended');
+    server.pushEvent({ event: 'property-change', name: 'idle-active', data: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(harness.engine.getState().status).toBe('ended');
+    // erro de stream (o caso mais comum em IPTV) também sobrevive:
+    const outro = await makeHarness();
+    await outro.engine.play({ itemId: 'x', title: 'X', streamUrl: 'https://a.b/404.ts' });
+    lastServer(outro).pushEvent({ event: 'end-file', reason: 'error' });
+    await waitFor(() => outro.engine.getState().status === 'error');
+    lastServer(outro).pushEvent({ event: 'property-change', name: 'idle-active', data: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(outro.engine.getState().status).toBe('error');
+    expect(outro.engine.getState().errorMessage).toBe('Erro ao reproduzir a mídia');
+  });
 });
 
 function commandName(command: unknown[]): string {

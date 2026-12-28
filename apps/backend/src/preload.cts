@@ -56,7 +56,9 @@ const api: IptvBridgeApi = {
     pause: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_PAUSE),
     resume: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_RESUME),
     stop: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_STOP),
-    seek: (positionSec) => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_SEEK, positionSec),
+    // NB-1: o `mode` precisa chegar ao Main — o contrato (ipc.ts:95) declara
+    // seek(positionSec, mode?); descartá-lo aqui anulava o seek relativo.
+    seek: (positionSec, mode) => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_SEEK, positionSec, mode),
     setVolume: (volume) => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_SET_VOLUME, volume),
     setMuted: (muted) => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_SET_MUTED, muted),
     selectTrack: (type, trackId) =>

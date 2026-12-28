@@ -578,9 +578,13 @@ export class MpvPlayerEngine implements IPlayerEngine {
         data === true &&
         !this.mediaLoaded &&
         !this.intentionalStop &&
-        // durante loading o idle-active inicial do mpv não é "voltou ao idle":
-        // é a janela entre o spawn e o loadfile (R2-B2)
-        this.state.status !== 'loading'
+        // só volta ao idle a partir de reprodução ativa: ended/error nunca são
+        // sobrescritos (com --idle=yes o mpv emite idle-active=true logo após
+        // todo end-file — NB-2), e durante loading a janela é do spawn→loadfile
+        // (R2-B2).
+        (this.state.status === 'playing' ||
+          this.state.status === 'paused' ||
+          this.state.status === 'buffering')
       ) {
         this.state.status = 'idle';
         this.emit();
