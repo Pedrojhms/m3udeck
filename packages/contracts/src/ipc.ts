@@ -48,6 +48,10 @@ export const IPC_CHANNELS = {
   PLAYER_STATE_CHANGED: 'iptv:player:state-changed',
 } as const;
 
+export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
+
+export type SeekMode = 'absolute' | 'relative';
+
 export interface IptvBridgeApi {
   playlists: {
     listSources(): Promise<PlaylistSource[]>;
@@ -64,18 +68,52 @@ export interface IptvBridgeApi {
   };
   player: {
     getDiagnostics(): Promise<EngineDiagnostics>;
+    /**
+     * Define o caminho customizado do binário `mpv`.
+     * Passar `null` limpa o override do usuário e reexecuta a descoberta automática.
+     */
     setBinaryPath(binaryPath: string | null): Promise<EngineDiagnostics>;
     pickBinaryPath(): Promise<string | null>;
+    /**
+     * Valida `streamUrl` (allowlist de segurança) e `headers` e resolve ao
+     * entrar no estado `'loading'`, sem aguardar buffering. Falhas assíncronas
+     * de reprodução são notificadas via `PLAYER_STATE_CHANGED` com `status: 'error'`.
+     */
     play(request: PlayMediaRequest): Promise<void>;
     pause(): Promise<void>;
     resume(): Promise<void>;
+    /**
+     * Interrompe a reprodução e retorna ao estado `'idle'`, zerando
+     * `currentItemId`, `currentTitle`, `positionSec`, `durationSec`, `tracks`
+     * e `errorMessage`.
+     */
     stop(): Promise<void>;
-    seek(positionSec: number): Promise<void>;
+    /**
+     * Executa seek na reprodução atual. O `mode` padrão é `'absolute'`.
+     * Funciona como no-op seguro quando `!seekable`.
+     */
+    seek(positionSec: number, mode?: SeekMode): Promise<void>;
+    /** Ajusta o volume; o backend aplica clamp para o intervalo `0..100`. */
     setVolume(volume: number): Promise<void>;
     setMuted(muted: boolean): Promise<void>;
+    /**
+     * Seleciona uma faixa de áudio ou legenda; passar `trackId: null` desativa
+     * a faixa correspondente.
+     */
     selectTrack(type: 'audio' | 'sub', trackId: number | null): Promise<void>;
+    /**
+     * Atualiza os bounds da viewport do player. Sempre aceito (inclusive nos
+     * estados `'idle'` e `'missing_binary'`), persistindo os últimos bounds
+     * válidos e rejeitando apenas valores não finitos ou negativos.
+     */
     setViewport(bounds: PlayerViewportBounds): Promise<void>;
     getState(): Promise<PlayerState>;
+    /**
+     * Inscreve-se para receber snapshots completos de `PlayerState`
+     * (`PLAYER_STATE_CHANGED`). Atualizações de `positionSec` sofrem throttle,
+     * enquanto mudanças em `status`, `tracks`, `volume` e erro são emitidas
+     * imediatamente.
+     */
     onStateChanged(listener: (state: PlayerState) => void): () => void;
   };
 }

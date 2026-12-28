@@ -16,7 +16,7 @@ Precisamos de um aplicativo desktop nativo para Windows capaz de ler e reproduzi
    - **Evolução futura:** toda a lógica de reprodução fica atrás da interface `IPlayerEngine`, permitindo trocar ou adicionar backend `libmpv-2.dll` (shared texture) no futuro sem impactar o frontend nem os contratos.
 3. **Descoberta do binário `mpv.exe`:**
    - Ordem de busca: (1) caminho configurado pelo usuário, (2) binário empacotado em `resources/bin/mpv/mpv.exe`, (3) `mpv.exe` no `PATH` do Windows.
-   - Se `mpv.exe` não for encontrado, o backend reporta estado estruturado (`engineStatus: 'missing_binary'`) para a UI orientar o usuário claramente — sem crash silencioso.
+   - Se `mpv.exe` não for encontrado, o backend reporta estado estruturado (`PlayerState.status: 'missing_binary'` e `EngineDiagnostics.status: 'missing_binary'`) para a UI orientar o usuário claramente — sem crash silencioso.
 
 ## Requisitos de Segurança
 - Sempre iniciar `mpv` com `spawn(mpvPath, args, { shell: false })`.
