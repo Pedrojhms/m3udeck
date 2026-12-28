@@ -33,6 +33,9 @@ const OBSERVED_PROPERTIES = [
   'idle-active',
   'paused-for-cache',
   'seekable',
+  // trilhas podem ser reveladas após o file-loaded (HLS) — observar direto
+  // evita depender de um único get_property no carregamento (nitpick 10).
+  'track-list',
 ] as const;
 
 export type PlayerStateListener = (state: PlayerState) => void;
@@ -114,11 +117,15 @@ function headersEqual(a: StreamHttpHeaders | undefined, b: StreamHttpHeaders | u
 }
 
 function validateViewport(bounds: PlayerViewportBounds): void {
+  // Contrato (packages/contracts/src/ipc.ts): rejeita apenas valores não
+  // finitos ou negativos — x/y negativos também são inválidos (nitpick 15).
   if (
     !Number.isFinite(bounds.x) ||
     !Number.isFinite(bounds.y) ||
     !Number.isFinite(bounds.width) ||
     !Number.isFinite(bounds.height) ||
+    bounds.x < 0 ||
+    bounds.y < 0 ||
     bounds.width < 0 ||
     bounds.height < 0
   ) {
@@ -161,6 +168,8 @@ export class MpvPlayerEngine implements IPlayerEngine {
   private binaryStatus: 'ready' | 'missing_binary' | 'invalid_binary' = 'missing_binary';
   private version: string | null = null;
   private configuredPath: string | null = null;
+  /** Caminho configurado que não existe e foi ignorado em favor de bundled/PATH. */
+  private configuredIgnored: string | null = null;
   private running: RunningProcess | null = null;
   private activeHeaders: StreamHttpHeaders | undefined = undefined;
   private mediaLoaded = false;
@@ -194,7 +203,18 @@ export class MpvPlayerEngine implements IPlayerEngine {
       engineBinaryPath: null,
     };
 
-    this.configuredPath = this.store.loadSettings().mpvBinaryPath ?? null;
+    const storedBinary = this.store.loadSettings().mpvBinaryPath ?? null;
+    // settings.json pode ter sido editado à mão: passa pela mesma validação
+    // do override em runtime (absoluto de unidade, .exe, sem UNC). Caminho
+    // inválido é ignorado e nunca vira spawn (nitpick 3).
+    if (storedBinary !== null) {
+      try {
+        validateBinaryPath(storedBinary);
+        this.configuredPath = storedBinary;
+      } catch {
+        this.configuredPath = null;
+      }
+    }
     this.rediscover();
     this.probeVersionAsync();
   }
@@ -202,6 +222,7 @@ export class MpvPlayerEngine implements IPlayerEngine {
   // ---------------------------------------------------------------- estado
 
   private rediscover(): void {
+    const previousBinary = this.state.engineBinaryPath;
     const result = discoverMpvBinary({
       configuredPath: this.configuredPath,
       resourcesDirs: this.resourcesDirs,
@@ -209,6 +230,7 @@ export class MpvPlayerEngine implements IPlayerEngine {
     });
     this.binarySource = result.source;
     this.state.engineBinaryPath = result.binaryPath;
+    this.configuredIgnored = result.configuredIgnored;
     if (result.binaryPath === null) {
       this.binaryStatus = 'missing_binary';
       this.state.status = 'missing_binary';
@@ -216,6 +238,8 @@ export class MpvPlayerEngine implements IPlayerEngine {
     } else {
       // o probe de versão confirma 'ready' ou rebaixa para 'invalid_binary'
       this.binaryStatus = 'ready';
+      // versão fica obsoleta quando o binário muda (nitpick 4)
+      if (previousBinary !== result.binaryPath) this.version = null;
       if (!this.mediaLoaded) {
         this.state.status = 'idle';
         this.state.errorMessage = null;
@@ -269,9 +293,13 @@ export class MpvPlayerEngine implements IPlayerEngine {
         ? MISSING_BINARY_MESSAGE
         : this.binaryStatus === 'invalid_binary'
           ? INVALID_BINARY_MESSAGE
-          : null;
+          : this.configuredIgnored !== null
+            ? // configurado não existe e caiu para bundled/PATH (nitpick 2)
+              `Caminho configurado não encontrado: ${this.configuredIgnored}`
+            : null;
     return {
-      available: binaryPath !== null,
+      // invalid_binary também tem arquivo, mas não é confiável para spawn
+      available: binaryPath !== null && this.binaryStatus !== 'invalid_binary',
       status: this.binaryStatus,
       source: this.binarySource ?? 'none',
       configuredPath: this.configuredPath,
@@ -298,16 +326,23 @@ export class MpvPlayerEngine implements IPlayerEngine {
     const previous = this.state.engineBinaryPath;
     // captura os headers ANTES do kill: o respawn durante reprodução os preserva
     const headers = this.activeHeaders;
+    const wasPlaying = this.mediaLoaded;
     this.rediscover();
-    this.emit();
     if (this.running !== null && this.state.engineBinaryPath !== previous) {
       await this.killProcess();
+      // troca de binário durante reprodução não deixa estado 'playing' com
+      // mídia morta (nitpick 5): reseta como stop e só respawna se há binário
+      if (wasPlaying) {
+        this.resetMediaState();
+        this.state.status = 'idle';
+      }
       if (this.state.engineBinaryPath !== null) {
         void this.ensureProcess(headers).catch(() => {
           // erro já refletido no estado via onProcessError/onProcessClose
         });
       }
     }
+    this.emit();
     this.probeVersionAsync();
     return this.getDiagnostics();
   }
@@ -329,8 +364,15 @@ export class MpvPlayerEngine implements IPlayerEngine {
     this.recordHistory();
     await this.killProcess();
     this.viewport.destroy();
-    this.mediaLoaded = false;
+    this.resetMediaState();
     this.state.status = this.state.engineBinaryPath === null ? 'missing_binary' : 'idle';
+    this.emit();
+  }
+
+  /** Zera o estado de mídia (stop, dispose e troca de binário durante play). */
+  private resetMediaState(): void {
+    this.mediaLoaded = false;
+    this.intentionalStop = true;
     this.state.currentItemId = null;
     this.state.currentTitle = null;
     this.state.positionSec = 0;
@@ -339,7 +381,6 @@ export class MpvPlayerEngine implements IPlayerEngine {
     this.state.seekable = undefined;
     this.state.tracks = [];
     this.state.errorMessage = null;
-    this.emit();
   }
 
   private killProcess(): Promise<void> {
@@ -402,9 +443,10 @@ export class MpvPlayerEngine implements IPlayerEngine {
       '--input-default-bindings=no',
       '--input-vo-keyboard=no',
       '--terminal=no',
-      // casa o estado inicial do motor (volume 80, sem mute):
-      '--volume=80',
-      '--mute=no',
+      // casa o estado atual do motor: volume/mute do usuário sobrevivem ao
+      // respawn (R2-B6) em vez de sempre voltar a 80/no-mute
+      `--volume=${this.state.volume}`,
+      `--mute=${this.state.muted ? 'yes' : 'no'}`,
       ...buildHeaderArgs(headers),
     ];
     const child = this.spawnFn(binaryPath, args, { shell: false, windowsHide: true, stdio: 'ignore' });
@@ -445,7 +487,15 @@ export class MpvPlayerEngine implements IPlayerEngine {
     if (this.running !== running) return; // processo antigo: ignora
     this.running = null;
     running.client.close();
+    // mata o filho e zera mediaLoaded: sem isto o processo sobrevive ao erro
+    // de spawn e o estado fica inconsistente (nitpick 12)
+    try {
+      running.child.kill();
+    } catch {
+      // processo pode já ter morrido
+    }
     this.activeHeaders = undefined;
+    this.mediaLoaded = false;
     this.state.status = 'error';
     this.state.errorMessage = `Falha no processo mpv: ${error.message}`;
     this.emit();
@@ -517,7 +567,21 @@ export class MpvPlayerEngine implements IPlayerEngine {
         this.emit();
         return;
       }
-      if (name === 'idle-active' && data === true && !this.mediaLoaded && !this.intentionalStop) {
+      if (name === 'track-list') {
+        // HLS pode revelar trilhas depois do file-loaded (nitpick 10)
+        this.state.tracks = mapTracks(data);
+        this.emit();
+        return;
+      }
+      if (
+        name === 'idle-active' &&
+        data === true &&
+        !this.mediaLoaded &&
+        !this.intentionalStop &&
+        // durante loading o idle-active inicial do mpv não é "voltou ao idle":
+        // é a janela entre o spawn e o loadfile (R2-B2)
+        this.state.status !== 'loading'
+      ) {
         this.state.status = 'idle';
         this.emit();
       }
@@ -542,7 +606,13 @@ export class MpvPlayerEngine implements IPlayerEngine {
         this.state.status = 'error';
         this.state.errorMessage = MEDIA_ERROR_MESSAGE;
         this.emit();
-      } else if (reason === 'stop' && !this.intentionalStop) {
+      } else if (
+        reason === 'stop' &&
+        !this.intentionalStop &&
+        // troca de canal: loadfile … replace encerra o arquivo anterior com
+        // reason 'stop'; durante loading isso não é "voltou ao idle" (R2-B2)
+        this.state.status !== 'loading'
+      ) {
         this.state.status = 'idle';
         this.emit();
       }
@@ -592,7 +662,8 @@ export class MpvPlayerEngine implements IPlayerEngine {
 
   private findCatalogItem(itemId: string): MediaItem | undefined {
     try {
-      return this.store.loadItems().find((item) => item.id === itemId);
+      // lookup indexado (ADR-002): sem re-parsear o NDJSON a cada play (nitpick 6)
+      return this.store.findItemById(itemId);
     } catch {
       return undefined;
     }
@@ -607,14 +678,19 @@ export class MpvPlayerEngine implements IPlayerEngine {
     const headers = sanitizeHttpHeaders(item?.headers ?? request.headers);
     const category = item?.category ?? request.category;
     this.requireBinary();
-    const proc = await this.ensureProcess(headers);
+    const start = request.startPositionSec;
+    if (start !== undefined && (!Number.isFinite(start) || start < 0)) {
+      throw new Error('startPositionSec inválida');
+    }
     // troca de item sem stop prévio: grava o histórico do item anterior
     if (this.state.currentItemId !== null && this.state.currentItemId !== request.itemId) {
       this.recordHistory();
     }
+    // estado 'loading' emitido ANTES do spawn+connect: a UI recebe feedback
+    // imediato mesmo que o connect leve até 5 s (nitpick 7)
     this.state.currentItemId = request.itemId;
     this.state.currentTitle = request.title;
-    this.state.positionSec = request.startPositionSec ?? 0;
+    this.state.positionSec = start ?? 0;
     this.lastEmittedPositionFloor = Math.floor(this.state.positionSec);
     this.state.durationSec = null;
     this.state.tracks = [];
@@ -624,19 +700,39 @@ export class MpvPlayerEngine implements IPlayerEngine {
     this.mediaLoaded = false;
     this.intentionalStop = false;
     this.emit();
+    const proc = await this.ensureProcess(headers); // falha já emitida como 'error'
     const command: Record<string, unknown> = { name: 'loadfile', url, flags: 'replace' };
-    const start = request.startPositionSec;
-    if (start !== undefined && Number.isFinite(start) && start > 0) {
-      command['options'] = { start };
+    if (start !== undefined && start > 0) {
+      // o IPC JSON do mpv espera strings nos options (R2-B3)
+      command['options'] = { start: String(start) };
     }
-    await proc.client.send([command]);
+    try {
+      await proc.client.send([command]);
+    } catch (error) {
+      // falha do loadfile não pode deixar o estado preso em 'loading' (R2-B3):
+      // contrato exige falha assíncrona como status 'error'
+      this.state.status = 'error';
+      this.state.errorMessage = `${MEDIA_ERROR_MESSAGE}: ${
+        error instanceof Error ? error.message : String(error)
+      }`;
+      this.emit();
+      throw error;
+    }
     // força pause=no: o mpv nunca deve abrir pausado após o loadfile
     await proc.client.send(['set_property', 'pause', false]).catch(() => undefined);
   }
 
   async pause(): Promise<void> {
     this.requireBinary();
-    if (this.state.status !== 'playing') return;
+    // pausa também durante buffering/loading: o usuário pode interromper
+    // antes do arquivo carregar (nitpick 9)
+    if (
+      this.state.status !== 'playing' &&
+      this.state.status !== 'buffering' &&
+      this.state.status !== 'loading'
+    ) {
+      return;
+    }
     const proc = this.running;
     if (proc === null) return;
     await proc.client.send(['set_property', 'pause', true]);
@@ -657,35 +753,36 @@ export class MpvPlayerEngine implements IPlayerEngine {
   async stop(): Promise<void> {
     this.requireBinary();
     this.recordHistory();
+    // marca ANTES do send: se o pipe já morreu, o close não vira
+    // 'erro inesperado' e o estado ainda reseta (nitpick 11)
+    this.intentionalStop = true;
     const proc = this.running;
     if (proc !== null) {
-      await proc.client.send(['stop']);
+      await proc.client.send(['stop']).catch(() => undefined);
     }
-    this.intentionalStop = true;
-    this.mediaLoaded = false;
+    this.resetMediaState();
     this.state.status = 'idle';
-    this.state.currentItemId = null;
-    this.state.currentTitle = null;
-    this.state.positionSec = 0;
-    this.lastEmittedPositionFloor = 0;
-    this.state.durationSec = null;
-    this.state.seekable = undefined;
-    this.state.tracks = [];
-    this.state.errorMessage = null;
     this.emit();
   }
 
   async seek(positionSec: number, mode: SeekMode = 'absolute'): Promise<void> {
     this.requireBinary();
-    if (!Number.isFinite(positionSec) || positionSec < 0) {
+    if (!Number.isFinite(positionSec)) {
       throw new Error('Posição de seek inválida');
     }
-    if (this.state.seekable === false) return; // no-op seguro para mídia não seekável
+    // negativo só é inválido no modo absoluto; relativo pode voltar no tempo
+    // (R2-B4)
+    if (mode === 'absolute' && positionSec < 0) {
+      throw new Error('Posição de seek inválida');
+    }
+    // no-op quando não há certeza de seek: inclusive após stop(), quando
+    // seekable fica undefined com o processo vivo (R2-B4)
+    if (this.state.seekable !== true) return;
     const proc = this.running;
     if (proc === null) return;
     await proc.client.send(['seek', positionSec, mode]);
     this.state.positionSec =
-      mode === 'relative' ? this.state.positionSec + positionSec : positionSec;
+      mode === 'relative' ? Math.max(0, this.state.positionSec + positionSec) : positionSec;
     this.lastEmittedPositionFloor = Math.floor(this.state.positionSec);
     this.emit();
   }
@@ -694,20 +791,22 @@ export class MpvPlayerEngine implements IPlayerEngine {
     this.requireBinary();
     if (!Number.isFinite(volume)) throw new Error('Volume inválido');
     const clamped = Math.min(100, Math.max(0, Math.round(volume)));
-    const proc = this.running;
-    if (proc === null) return;
-    await proc.client.send(['set_property', 'volume', clamped]);
+    // atualiza o estado mesmo sem processo: o valor pedido vale para o
+    // próximo spawn e para a UI; sem processo não há o que enviar (R2-B6)
     this.state.volume = clamped;
     this.emit();
+    const proc = this.running;
+    if (proc === null) return;
+    await proc.client.send(['set_property', 'volume', clamped]).catch(() => undefined);
   }
 
   async setMuted(muted: boolean): Promise<void> {
     this.requireBinary();
-    const proc = this.running;
-    if (proc === null) return;
-    await proc.client.send(['set_property', 'mute', muted]);
     this.state.muted = muted;
     this.emit();
+    const proc = this.running;
+    if (proc === null) return;
+    await proc.client.send(['set_property', 'mute', muted]).catch(() => undefined);
   }
 
   async selectTrack(type: 'audio' | 'sub', trackId: number | null): Promise<void> {

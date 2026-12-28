@@ -22,6 +22,11 @@ export interface DiscoveryInput {
 export interface DiscoveryResult {
   binaryPath: string | null;
   source: BinarySource | null;
+  /**
+   * Caminho configurado pelo usuário que não existe e foi ignorado em favor
+   * de `bundled`/`path` (explicado nos diagnósticos do motor).
+   */
+  configuredIgnored: string | null;
 }
 
 const MPV_EXECUTABLE = 'mpv.exe';
@@ -39,29 +44,52 @@ export function discoverMpvBinary(input: DiscoveryInput): DiscoveryResult {
 
   if (input.configuredPath !== null && input.configuredPath.length > 0) {
     if (exists(input.configuredPath)) {
-      return { binaryPath: input.configuredPath, source: 'configured' };
+      return { binaryPath: input.configuredPath, source: 'configured', configuredIgnored: null };
     }
   }
 
   for (const dir of input.resourcesDirs) {
     const candidate = path.join(dir, 'bin', 'mpv', MPV_EXECUTABLE);
     if (exists(candidate)) {
-      return { binaryPath: candidate, source: 'bundled' };
+      return {
+        binaryPath: candidate,
+        source: 'bundled',
+        configuredIgnored:
+          input.configuredPath !== null && input.configuredPath.length > 0
+            ? input.configuredPath
+            : null,
+      };
     }
   }
 
+  // Entradas relativas (ex.: ".") ou entre aspas gerariam caminhos relativos
+  // ao cwd — risco de binary planting. Ignora não-absolutas e remove aspas.
   const pathEntries = (input.env.PATH ?? '')
     .split(path.delimiter)
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0);
+    .map((entry) => entry.trim().replace(/^"(.+)"$/, '$1'))
+    .filter((entry) => entry.length > 0 && path.isAbsolute(entry));
   for (const entry of pathEntries) {
     const candidate = path.join(entry, MPV_EXECUTABLE);
     if (exists(candidate)) {
-      return { binaryPath: candidate, source: 'path' };
+      return {
+        binaryPath: candidate,
+        source: 'path',
+        configuredIgnored:
+          input.configuredPath !== null && input.configuredPath.length > 0
+            ? input.configuredPath
+            : null,
+      };
     }
   }
 
-  return { binaryPath: null, source: null };
+  return {
+    binaryPath: null,
+    source: null,
+    configuredIgnored:
+      input.configuredPath !== null && input.configuredPath.length > 0
+        ? input.configuredPath
+        : null,
+  };
 }
 
 /** Executa `mpv.exe --version` (shell:false) e retorna a primeira linha, ou null. */

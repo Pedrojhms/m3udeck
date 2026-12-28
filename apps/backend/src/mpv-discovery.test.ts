@@ -36,7 +36,11 @@ describe('discoverMpvBinary', () => {
       configuredPath: 'C:/tools/mpv.exe',
       fileExists: (candidate) => candidate === 'C:/tools/mpv.exe',
     });
-    expect(result).toEqual({ binaryPath: 'C:/tools/mpv.exe', source: 'configured' });
+    expect(result).toEqual({
+      binaryPath: 'C:/tools/mpv.exe',
+      source: 'configured',
+      configuredIgnored: null,
+    });
   });
 
   it('configurado inexistente cai para resources/bin/mpv', () => {
@@ -48,7 +52,31 @@ describe('discoverMpvBinary', () => {
     expect(result).toEqual({
       binaryPath: path.join('F:/repo', 'bin', 'mpv', 'mpv.exe'),
       source: 'bundled',
+      // configurado que não existe é reportado nos diagnostics (nitpick 2)
+      configuredIgnored: 'C:/tools/sumiu.exe',
     });
+  });
+
+  it('entradas relativas do PATH são ignoradas (binary planting, nitpick 1)', () => {
+    const result = discoverMpvBinary({
+      ...baseInput,
+      env: { PATH: '.;C:\\mpv' } as NodeJS.ProcessEnv,
+      fileExists: (candidate) => candidate === path.join('C:\\mpv', 'mpv.exe'),
+    });
+    expect(result).toEqual({
+      binaryPath: path.join('C:\\mpv', 'mpv.exe'),
+      source: 'path',
+      configuredIgnored: null,
+    });
+  });
+
+  it('entrada do PATH entre aspas é aceita (nitpick 1)', () => {
+    const result = discoverMpvBinary({
+      ...baseInput,
+      env: { PATH: '"C:\\Program Files\\mpv";C:\\Windows' } as NodeJS.ProcessEnv,
+      fileExists: (candidate) => candidate === path.join('C:\\Program Files\\mpv', 'mpv.exe'),
+    });
+    expect(result.source).toBe('path');
   });
 
   it('resources ausente cai para o PATH do Windows', () => {
@@ -60,6 +88,7 @@ describe('discoverMpvBinary', () => {
     expect(result).toEqual({
       binaryPath: path.join('C:\\Program Files\\mpv', 'mpv.exe'),
       source: 'path',
+      configuredIgnored: null,
     });
   });
 
@@ -69,7 +98,11 @@ describe('discoverMpvBinary', () => {
       env: { PATH: 'C:\\Windows' } as NodeJS.ProcessEnv,
       fileExists: () => false,
     });
-    expect(result).toEqual({ binaryPath: null, source: null });
+    expect(result).toEqual({
+      binaryPath: null,
+      source: null,
+      configuredIgnored: null,
+    });
   });
 });
 

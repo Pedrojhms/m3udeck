@@ -13,7 +13,8 @@ export interface SpawnedProcess {
 }
 
 export interface SpawnOptions {
-  shell: boolean;
+  /** Literal `false`: garantia em tempo de compilação de que nunca há shell. */
+  shell?: false;
   windowsHide: boolean;
   stdio?: 'ignore' | 'pipe';
 }
@@ -26,7 +27,7 @@ export type SpawnFn = (
 
 export const defaultSpawn: SpawnFn = (command, args, options) =>
   spawn(command, args, {
-    shell: options.shell,
+    shell: options.shell ?? false,
     windowsHide: options.windowsHide,
     stdio: options.stdio ?? 'ignore',
   }) as unknown as SpawnedProcess;

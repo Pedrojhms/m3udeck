@@ -19,7 +19,12 @@ describe('sanitizeStreamUrl', () => {
 
   it('rejeita esquemas fora da allowlist', () => {
     expect(() => sanitizeStreamUrl('ftp://example.com/a.ts')).toThrow(/Esquema de stream não permitido/);
-    expect(() => sanitizeStreamUrl('file:///c:/a.ts')).toThrow(/Esquema de stream não permitido/);
+    // fileURLToPath converte para caminho local (drive em minúsculo no Windows)
+    expect(sanitizeStreamUrl('file:///c:/a.ts')).toBe('c:\\a.ts');
+    // file:// com host vira UNC — rejeitado (R2-B1/nitpick 14)
+    expect(() => sanitizeStreamUrl('file://server/share/x.ts')).toThrow(/Caminho UNC/);
+    // esquemas malformados
+    expect(() => sanitizeStreamUrl('file://')).toThrow(/inválida/);
   });
 
   it('rejeita caracteres de controle', () => {
@@ -36,7 +41,11 @@ describe('sanitizeStreamUrl', () => {
   });
 
   it('rejeita caminho UNC (vazamento de NTLM no SMB)', () => {
+    // todas as formas UNC são rejeitadas (R2-B1: `/` também é separador no Windows)
     expect(() => sanitizeStreamUrl('\\\\srv\\share\\video.mkv')).toThrow(/UNC/);
+    expect(() => sanitizeStreamUrl('//srv/share/video.mkv')).toThrow(/UNC/);
+    expect(() => sanitizeStreamUrl('/\\srv\\share\\video.mkv')).toThrow(/UNC/);
+    expect(() => sanitizeStreamUrl('\\\\?\\C:\\video.mkv')).toThrow(/UNC/);
   });
 });
 

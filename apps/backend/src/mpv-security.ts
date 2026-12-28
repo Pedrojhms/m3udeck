@@ -1,9 +1,11 @@
+import { fileURLToPath } from 'node:url';
 import type { StreamHttpHeaders } from '@iptv/contracts';
 
 /**
  * Sanitização de entradas do player (ADR-001 Segurança):
  * - URLs de stream: somente `http:`/`https:` ou caminho local absoluto de
- *   unidade (arquivo importado explicitamente); caminhos UNC são rejeitados
+ *   unidade (arquivo importado explicitamente); `file://` é convertido para
+ *   caminho local e revalidado; caminhos UNC são rejeitados
  *   (o Windows enviaria o hash NTLM do usuário ao servidor SMB); rejeita
  *   strings iniciadas por `-` (argument injection no mpv) e caracteres de
  *   controle.
@@ -43,7 +45,10 @@ export function sanitizeStreamUrl(raw: string): string {
   if (hasControlChars(url)) {
     throw new Error('URL de stream contém caracteres de controle');
   }
-  if (url.startsWith('\\\\')) {
+  // No Windows "/" também é separador de caminho: "//host/share" e
+  // "/\host\share" chegam ao mpv como UNC (assim como "\\?\..." e "\\.\...")
+  // e vazam o hash NTLM do usuário ao servidor SMB.
+  if (/^[\\/]{2}/.test(url)) {
     throw new Error('Caminho UNC não permitido (risco de vazamento NTLM)');
   }
   if (isDriveAbsoluteLocalPath(url)) {
@@ -56,8 +61,22 @@ export function sanitizeStreamUrl(raw: string): string {
     } catch {
       throw new Error('URL de stream inválida');
     }
+    if (parsed.protocol === 'file:') {
+      // O parser de playlist aceita file://; o motor converte para caminho
+      // local e revalida (inclusive UNC disfarçado de host).
+      let local: string;
+      try {
+        local = fileURLToPath(parsed);
+      } catch {
+        throw new Error('URL de stream inválida');
+      }
+      if (/^[\\/]{2}/.test(local) || !isDriveAbsoluteLocalPath(local)) {
+        throw new Error('Caminho UNC não permitido (risco de vazamento NTLM)');
+      }
+      return local;
+    }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error(`Esquema de stream não permitido: ${parsed.protocol}//`);
+      throw new Error(`Esquema de stream não permitido: ${parsed.protocol}`);
     }
     return url;
   }

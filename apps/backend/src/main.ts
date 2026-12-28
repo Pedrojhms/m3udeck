@@ -22,28 +22,37 @@ function resolveResourcesDirs(): string[] {
   const dirs = new Set<string>();
   if (app.isPackaged) {
     dirs.add(process.resourcesPath);
+  } else {
+    // Em dev, o repositório raiz fica dois níveis acima de apps/backend.
+    // No app empacotado esses dirs não existem e não devem entrar
+    // (nitpick 16): só `resourcesPath` é válido quando empacotado.
+    dirs.add(app.getAppPath());
+    dirs.add(path.resolve(moduleDir, '..', '..', '..'));
   }
-  dirs.add(app.getAppPath());
-  // Em dev, o repositório raiz fica dois níveis acima de apps/backend.
-  dirs.add(path.resolve(moduleDir, '..', '..', '..'));
   return [...dirs];
 }
+
+let viewportHost: ElectronViewportHost | null = null;
 
 function createServices(): IpcDependencies {
   const store = new Store(resolveStoreDir());
   const sync = new SyncService(store);
   const playlists = new PlaylistService(store, sync);
   const catalog = new CatalogService(store);
+  viewportHost = new ElectronViewportHost(() => mainWindow);
   const player = new MpvPlayerEngine({
     store,
     resourcesDirs: resolveResourcesDirs(),
     // a viewport dedicada é janela filha da principal: bounds em DIPs relativos
     // à área de conteúdo são convertidos pelo Main (ADR-001).
-    viewport: new ElectronViewportHost(() => mainWindow),
+    viewport: viewportHost,
   });
   // Toda mutação do motor é emitida para as janelas abertas (canal PLAYER_STATE_CHANGED).
   player.onChange((state) => {
+    const viewportWin = viewportHost?.getWindow() ?? null;
     for (const win of BrowserWindow.getAllWindows()) {
+      // a janela da viewport não tem página: não recebe broadcast (nitpick 17)
+      if (viewportWin !== null && win.id === viewportWin.id) continue;
       win.webContents.send(IPC_CHANNELS.PLAYER_STATE_CHANGED, state);
     }
   });

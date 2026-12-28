@@ -5,6 +5,7 @@ import type {
   CreatePlaylistSourceInput,
   MediaCategory,
   PlayMediaRequest,
+  PlayerViewportBounds,
   SeekMode,
   UpdatePlaylistSourceInput,
 } from '@iptv/contracts';
@@ -16,6 +17,54 @@ export interface IpcDependencies {
   playlists: PlaylistService;
   catalog: CatalogService;
   player: IPlayerEngine;
+}
+
+// ---------------------------------------------------------------- validação
+// O renderer é fronteira não confiável: o IPC valida os argumentos em runtime
+// antes de chegar ao motor (nitpick 13).
+
+function assertFiniteNumber(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new Error(`${label} inválido`);
+  }
+  return value;
+}
+
+function assertSeekMode(mode: unknown): SeekMode {
+  if (mode !== undefined && mode !== 'absolute' && mode !== 'relative') {
+    throw new Error('mode de seek inválido');
+  }
+  return mode ?? 'absolute';
+}
+
+function assertTrackType(type: unknown): 'audio' | 'sub' {
+  if (type !== 'audio' && type !== 'sub') {
+    throw new Error('type de trilha inválido');
+  }
+  return type;
+}
+
+function assertBoolean(value: unknown, label: string): boolean {
+  if (typeof value !== 'boolean') {
+    throw new Error(`${label} inválido`);
+  }
+  return value;
+}
+
+function assertViewportBounds(bounds: unknown): PlayerViewportBounds {
+  if (typeof bounds !== 'object' || bounds === null) {
+    throw new Error('Viewport inválido');
+  }
+  const candidate = bounds as Partial<PlayerViewportBounds>;
+  for (const key of ['x', 'y', 'width', 'height'] as const) {
+    if (typeof candidate[key] !== 'number' || !Number.isFinite(candidate[key])) {
+      throw new Error('Viewport inválido');
+    }
+  }
+  if (typeof candidate['visible'] !== 'boolean') {
+    throw new Error('Viewport inválido');
+  }
+  return bounds as PlayerViewportBounds;
 }
 
 /**
@@ -65,22 +114,25 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   ipcMain.handle(IPC_CHANNELS.PLAYER_PAUSE, () => player.pause());
   ipcMain.handle(IPC_CHANNELS.PLAYER_RESUME, () => player.resume());
   ipcMain.handle(IPC_CHANNELS.PLAYER_STOP, () => player.stop());
-  ipcMain.handle(IPC_CHANNELS.PLAYER_SEEK, (_event, positionSec: number, mode?: SeekMode) =>
-    player.seek(positionSec, mode),
+  ipcMain.handle(IPC_CHANNELS.PLAYER_SEEK, (_event, positionSec: unknown, mode?: unknown) =>
+    player.seek(assertFiniteNumber(positionSec, 'positionSec'), assertSeekMode(mode)),
   );
-  ipcMain.handle(IPC_CHANNELS.PLAYER_SET_VOLUME, (_event, volume: number) =>
-    player.setVolume(volume),
+  ipcMain.handle(IPC_CHANNELS.PLAYER_SET_VOLUME, (_event, volume: unknown) =>
+    player.setVolume(assertFiniteNumber(volume, 'volume')),
   );
-  ipcMain.handle(IPC_CHANNELS.PLAYER_SET_MUTED, (_event, muted: boolean) =>
-    player.setMuted(muted),
+  ipcMain.handle(IPC_CHANNELS.PLAYER_SET_MUTED, (_event, muted: unknown) =>
+    player.setMuted(assertBoolean(muted, 'muted')),
   );
   ipcMain.handle(
     IPC_CHANNELS.PLAYER_SELECT_TRACK,
-    (_event, type: 'audio' | 'sub', trackId: number | null) =>
-      player.selectTrack(type, trackId),
+    (_event, type: unknown, trackId: unknown) =>
+      player.selectTrack(
+        assertTrackType(type),
+        trackId === null ? null : assertFiniteNumber(trackId, 'trackId'),
+      ),
   );
-  ipcMain.handle(IPC_CHANNELS.PLAYER_SET_VIEWPORT, (_event, bounds) =>
-    player.setViewport(bounds),
+  ipcMain.handle(IPC_CHANNELS.PLAYER_SET_VIEWPORT, (_event, bounds: unknown) =>
+    player.setViewport(assertViewportBounds(bounds)),
   );
   ipcMain.handle(IPC_CHANNELS.PLAYER_GET_STATE, () => player.getState());
 }
