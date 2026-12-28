@@ -1,0 +1,21 @@
+{
+  "name": "@iptv/backend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Processo Electron Main + Preload, parser M3U/M3U8, sync/persistência e consultas de catálogo",
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@iptv/contracts": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "electron": "^45.8.2",
+    "vitest": "^5.1.2"
+  }
+}
