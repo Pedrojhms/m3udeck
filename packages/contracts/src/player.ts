@@ -1,4 +1,4 @@
-import type { StreamHttpHeaders } from './playlist.js';
+import type { MediaCategory, StreamHttpHeaders } from './playlist.js';
 
 export type PlayerStatus =
   | 'idle'
@@ -10,15 +10,25 @@ export type PlayerStatus =
   | 'error'
   | 'missing_binary';
 
+export type MediaTrackType = 'audio' | 'sub';
+
 export interface MediaTrack {
   id: number;
-  type: 'audio' | 'sub';
+  type: MediaTrackType;
   title?: string;
   lang?: string;
   codec?: string;
   selected: boolean;
+  isDefault?: boolean;
+  forced?: boolean;
 }
 
+/**
+ * Coordenadas da viewport do player em CSS pixels (DIPs) relativos à área de
+ * conteúdo da janela (ex.: obtidos via `Element.getBoundingClientRect()`).
+ * O processo Main é responsável por arredondar e converter esses valores para
+ * coordenadas físicas/de tela ao posicionar a janela nativa do vídeo.
+ */
 export interface PlayerViewportBounds {
   x: number;
   y: number;
@@ -30,7 +40,14 @@ export interface PlayerViewportBounds {
 export interface PlayMediaRequest {
   itemId: string;
   title: string;
+  /**
+   * URL do stream ou caminho local validado pela allowlist de segurança no
+   * processo Main (`http:`, `https:`, ou arquivo local explicitamente
+   * importado). Valores iniciados por `-` ou esquemas fora da allowlist são
+   * rejeitados para evitar argument injection no `mpv`.
+   */
   streamUrl: string;
+  category?: MediaCategory;
   headers?: StreamHttpHeaders;
   startPositionSec?: number;
 }
@@ -41,6 +58,10 @@ export interface PlayerState {
   currentTitle: string | null;
   positionSec: number;
   durationSec: number | null;
+  /** Indica se a mídia atual suporta seek (ex.: `false` para streams ao vivo sem seek). */
+  seekable?: boolean;
+  /** Contador monotônico incrementado a cada emissão de snapshot de estado. */
+  revision?: number;
   volume: number; // 0..100
   muted: boolean;
   tracks: MediaTrack[];
@@ -48,8 +69,19 @@ export interface PlayerState {
   engineBinaryPath: string | null;
 }
 
+/**
+ * Diagnóstico de descoberta e disponibilidade do binário `mpv`.
+ * Ordem de descoberta: caminho configurado pelo usuário (`configured`) ->
+ * binário empacotado com o app (`bundled`) -> `PATH` do sistema (`path`).
+ */
 export interface EngineDiagnostics {
   available: boolean;
+  /** Estado estruturado da verificação do binário `mpv`. */
+  status?: 'ready' | 'missing_binary' | 'invalid_binary';
+  /** Origem do binário selecionado segundo a ordem: usuário (`configured`) -> empacotado (`bundled`) -> `PATH` (`path`), ou `none` se ausente. */
+  source?: 'configured' | 'bundled' | 'path' | 'none';
+  /** Caminho de override configurado manualmente pelo usuário, ou `null` quando em descoberta automática. */
+  configuredPath?: string | null;
   binaryPath: string | null;
   version: string | null;
   errorMessage: string | null;
