@@ -593,3 +593,125 @@ button:focus-visible {
   font-size: 13px;
   margin: 0;
 }
+
+/* Viewport dedicada do motor nativo (mpv embutido via --wid) */
+.player-viewport {
+  aspect-ratio: 16 / 9;
+  width: 100%;
+  background: #000;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.player-viewport.fullscreen {
+  border: none;
+  border-radius: 0;
+}
+
+/* Fluxo guiado de diagnóstico do binário */
+.player-steps {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.player-diag {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.player-warning-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.player-warning-actions button {
+  flex: 1;
+}
+
+/* Indicadores de estado (loading/buffering) */
+.player-indicator {
+  margin: 0;
+  font-size: 13px;
+  color: var(--warn);
+}
+
+.player-status-badge.status-loading {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.player-status-badge.status-buffering {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+/* Bloco de erro da reprodução com retry */
+.player-error-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  border: 1px solid var(--danger);
+  border-radius: 8px;
+  padding: 10px;
+  font-size: 13px;
+}
+
+.player-error-block p {
+  margin: 0;
+  color: var(--danger);
+}
+
+/* Seek (VOD) e selo Ao vivo */
+.player-seek {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.player-seek input[type='range'] {
+  flex: 1;
+  width: 100%;
+  padding: 0;
+}
+
+.player-seek button {
+  flex-shrink: 0;
+  min-width: 52px;
+}
+
+.player-live {
+  align-self: flex-start;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--danger);
+  border: 1px solid var(--danger);
+  border-radius: 999px;
+  padding: 2px 10px;
+}
+
+/* Seletores de faixas (áudio/legenda) */
+.player-panel select {
+  width: 100%;
+}
+
+/* Origem do binário mpv configurada pelo usuário + restore automático */
+.player-engine-source {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.player-engine-source button {
+  flex-shrink: 0;
+}

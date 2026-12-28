@@ -4,6 +4,8 @@ import { afterEach } from 'vitest';
 
 afterEach(() => {
   cleanup();
+  // O stub de fullscreen começa limpo em cada teste.
+  fullscreenElement = null;
 });
 
 // jsdom não tem layout: fornece um viewport estável para a virtualização.
@@ -63,3 +65,31 @@ export function triggerResizeObservers(): void {
     callback([], {} as ResizeObserver);
   }
 }
+
+// Stub da Fullscreen API (jsdom não implementa): requestFullscreen/exitFullscreen
+// alternam document.fullscreenElement e disparam 'fullscreenchange', permitindo
+// testar o botão de tela cheia do player.
+let fullscreenElement: Element | null = null;
+
+Object.defineProperty(Document.prototype, 'fullscreenElement', {
+  configurable: true,
+  get() {
+    return fullscreenElement;
+  },
+});
+
+function enterFullscreen(element: Element): void {
+  fullscreenElement = element;
+  document.dispatchEvent(new Event('fullscreenchange'));
+}
+
+HTMLElement.prototype.requestFullscreen = function requestFullscreen(): Promise<void> {
+  enterFullscreen(this);
+  return Promise.resolve();
+};
+
+Document.prototype.exitFullscreen = function exitFullscreen(): Promise<void> {
+  fullscreenElement = null;
+  document.dispatchEvent(new Event('fullscreenchange'));
+  return Promise.resolve();
+};

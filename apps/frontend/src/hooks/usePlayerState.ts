@@ -1,24 +1,43 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { IptvBridgeApi, PlayerState } from '@iptv/contracts';
 
-/** Assina o estado do player via `player.onStateChanged` e o estado inicial. */
+/**
+ * Assina o estado do player via `player.onStateChanged` e o estado inicial.
+ *
+ * `revision` é um contador monotônico do contrato M2: snapshots mais antigos
+ * que o último aplicado não regredem o estado (proteção contra entrega fora
+ * de ordem entre o `getState` inicial e o primeiro evento).
+ */
 export function usePlayerState(bridge: IptvBridgeApi): PlayerState | null {
   const [state, setState] = useState<PlayerState | null>(null);
+  const revisionRef = useRef<number | null>(null);
+
   useEffect(() => {
     let active = true;
+
+    const apply = (snapshot: PlayerState): void => {
+      if (!active) return;
+      if (
+        snapshot.revision != null &&
+        revisionRef.current != null &&
+        snapshot.revision < revisionRef.current
+      ) {
+        return; // snapshot mais antigo que o último aplicado: não regredir.
+      }
+      if (snapshot.revision != null) revisionRef.current = snapshot.revision;
+      setState(snapshot);
+    };
+
     bridge.player
       .getState()
-      .then((snapshot) => {
-        if (active) setState(snapshot);
-      })
+      .then(apply)
       .catch(() => undefined);
-    const unsubscribe = bridge.player.onStateChanged((snapshot) => {
-      if (active) setState(snapshot);
-    });
+    const unsubscribe = bridge.player.onStateChanged(apply);
     return () => {
       active = false;
       unsubscribe();
     };
   }, [bridge]);
+
   return state;
 }
