@@ -11,6 +11,7 @@ import type {
   PlayerState,
   PlayerViewportBounds,
   PlaylistSource,
+  SeekMode,
   SyncPlaylistResult,
   UpdatePlaylistSourceInput,
 } from '@iptv/contracts';
@@ -50,8 +51,12 @@ function matchesSearch(item: MediaItem, search: string): boolean {
 export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
   const itemCount = options.itemCount ?? DEFAULT_ITEM_COUNT;
   const onlyCategory = options.onlyCategory;
-  let engineAvailable = options.engineAvailable ?? true;
-  let binaryPath = options.binaryPath ?? (engineAvailable ? 'C:\\Tools\\mpv\\mpv.exe' : null);
+  const initialEngineAvailable = options.engineAvailable ?? true;
+  const defaultBinaryPath = options.binaryPath ?? 'C:\\Tools\\mpv\\mpv.exe';
+  let engineAvailable = initialEngineAvailable;
+  let binaryPath = engineAvailable ? defaultBinaryPath : null;
+  // true quando o usuário definiu um override via setBinaryPath (origem 'configured').
+  let userConfigured = false;
   const pickFilePath = options.pickFilePath ?? 'C:\\Users\\demo\\Downloads\\nova-playlist.m3u8';
   const pickBinary = options.pickBinaryPathValue ?? 'C:\\Tools\\mpv\\mpv.exe';
   const durationSec = options.durationSec === undefined ? 3600 : options.durationSec;
@@ -65,6 +70,8 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
 
   let nextSourceNumber = 1;
   const listeners = new Set<(state: PlayerState) => void>();
+  // Contador monotônico de snapshots (contrato M2: `revision`).
+  let revision = 0;
 
   const playerState: PlayerState = {
     status: engineAvailable ? 'idle' : 'missing_binary',
@@ -72,6 +79,8 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
     currentTitle: null,
     positionSec: 0,
     durationSec: null,
+    seekable: false,
+    revision: 0,
     volume: 80,
     muted: false,
     tracks: [],
@@ -79,20 +88,28 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
     engineBinaryPath: binaryPath,
   };
 
+  function snapshotState(): PlayerState {
+    return { ...playerState, tracks: [...playerState.tracks], revision };
+  }
+
   function emitState(): void {
-    const snapshot: PlayerState = { ...playerState, tracks: [...playerState.tracks] };
+    revision += 1;
+    const snapshot = snapshotState();
     for (const listener of listeners) listener(snapshot);
   }
 
   function diagnostics(): EngineDiagnostics {
+    const available = engineAvailable && binaryPath != null;
     return {
-      available: engineAvailable && binaryPath != null,
+      available,
+      status: available ? 'ready' : 'missing_binary',
+      source: !available ? 'none' : userConfigured ? 'configured' : 'bundled',
+      configuredPath: userConfigured ? binaryPath : null,
       binaryPath,
-      version: engineAvailable && binaryPath != null ? 'mpv 0.39.0' : null,
-      errorMessage:
-        engineAvailable && binaryPath != null
-          ? null
-          : 'Binário mpv.exe não encontrado. Escolha o caminho do executável.',
+      version: available ? 'mpv 0.39.0' : null,
+      errorMessage: available
+        ? null
+        : 'Binário mpv.exe não encontrado. Escolha o caminho do executável.',
     };
   }
 
@@ -241,11 +258,18 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
       },
 
       async setBinaryPath(path: string | null): Promise<EngineDiagnostics> {
-        binaryPath = path;
-        // Definir (ou limpar) o caminho atualiza a disponibilidade efetiva do motor.
-        engineAvailable = path != null;
-        playerState.engineBinaryPath = path;
-        if (path != null && playerState.status === 'missing_binary') playerState.status = 'idle';
+        if (path == null) {
+          // Limpa o override do usuário e reexecuta a descoberta automática.
+          userConfigured = false;
+          engineAvailable = initialEngineAvailable;
+          binaryPath = engineAvailable ? defaultBinaryPath : null;
+        } else {
+          userConfigured = true;
+          binaryPath = path;
+          engineAvailable = true;
+        }
+        playerState.engineBinaryPath = binaryPath;
+        if (engineAvailable && playerState.status === 'missing_binary') playerState.status = 'idle';
         emitState();
         return diagnostics();
       },
@@ -267,10 +291,11 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
         playerState.currentTitle = request.title;
         playerState.positionSec = request.startPositionSec ?? 0;
         playerState.durationSec = durationSec;
+        playerState.seekable = durationSec != null && durationSec > 0;
         playerState.errorMessage = null;
         playerState.status = engineAvailable && binaryPath != null ? 'loading' : 'missing_binary';
         playerState.tracks = [
-          { id: 1, type: 'audio', title: 'Áudio original', lang: 'por', selected: true },
+          { id: 1, type: 'audio', title: 'Áudio original', lang: 'por', selected: true, isDefault: true },
           { id: 2, type: 'sub', title: 'Legendas', lang: 'por', selected: false },
         ];
         emitState();
@@ -310,8 +335,11 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
         emitState();
       },
 
-      async seek(positionSec: number): Promise<void> {
-        playerState.positionSec = Math.max(0, positionSec);
+      async seek(positionSec: number, mode: SeekMode = 'absolute'): Promise<void> {
+        // No-op seguro quando a mídia não suporta seek (contrato M2).
+        if (playerState.seekable === false) return;
+        const base = mode === 'relative' ? playerState.positionSec : 0;
+        playerState.positionSec = Math.max(0, base + positionSec);
         emitState();
       },
 
@@ -333,12 +361,18 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
       },
 
       async setViewport(bounds: PlayerViewportBounds): Promise<void> {
+        // Sempre aceito (o motor persiste os últimos bounds válidos); rejeita
+        // apenas valores não finitos ou negativos, espelhando o contrato M2.
+        const values = [bounds.x, bounds.y, bounds.width, bounds.height];
+        if (values.some((value) => !Number.isFinite(value) || value < 0)) {
+          throw new Error('Bounds inválidas: valores não finitos ou negativos.');
+        }
         // Registra a última bounds medida pelo renderer para asserções de teste.
         viewportListener?.(bounds);
       },
 
       async getState(): Promise<PlayerState> {
-        return { ...playerState, tracks: [...playerState.tracks] };
+        return snapshotState();
       },
 
       onStateChanged(listener: (state: PlayerState) => void): () => void {

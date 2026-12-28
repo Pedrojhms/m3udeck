@@ -1,9 +1,10 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { EngineDiagnostics, MediaItem, PlayerState } from '@iptv/contracts';
 import { createMockBridge } from '../api/mock.js';
 import { PlayerPanel } from '../components/PlayerPanel.js';
+import { usePlayerState } from '../hooks/usePlayerState.js';
 
 const ITEM: MediaItem = {
   id: 'movie-1',
@@ -83,5 +84,34 @@ describe('estados loading/buffering/error do player', () => {
     renderPanel(makeState({ status: 'playing', durationSec: null }));
     expect(screen.queryByTestId('seek-slider')).not.toBeInTheDocument();
     expect(screen.getByTestId('player-live')).toBeInTheDocument();
+  });
+});
+
+describe('revision monotônico (usePlayerState)', () => {
+  it('snapshot com revision mais antigo não regrede o estado', async () => {
+    const bridge = createMockBridge({ engineAvailable: true });
+    vi.spyOn(bridge.player, 'getState').mockResolvedValue({ ...makeState(), revision: 5 });
+    let emit: ((state: PlayerState) => void) | null = null;
+    vi.spyOn(bridge.player, 'onStateChanged').mockImplementation((listener) => {
+      emit = listener;
+      return () => undefined;
+    });
+
+    const { result } = renderHook(() => usePlayerState(bridge));
+    await waitFor(() => {
+      expect(result.current?.revision).toBe(5);
+    });
+
+    // Snapshot mais antigo que o último aplicado: ignorado (não regredir).
+    act(() => {
+      emit?.({ ...makeState(), revision: 3, positionSec: 99 });
+    });
+    expect(result.current?.positionSec).toBe(0);
+
+    // Snapshot mais novo: aplicado.
+    act(() => {
+      emit?.({ ...makeState(), revision: 7, positionSec: 42 });
+    });
+    expect(result.current?.positionSec).toBe(42);
   });
 });

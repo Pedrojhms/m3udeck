@@ -101,4 +101,48 @@ describe('painel do player', () => {
     });
     expect(screen.getByTestId('player-status')).toHaveTextContent('idle');
   });
+
+  it('restore automático: setBinaryPath(null) limpa o override e reexecuta a descoberta', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByTestId('missing-binary-warning');
+    const input = screen.getByTestId('binary-path-input');
+    await user.type(input, 'C:\\Tools\\mpv\\mpv.exe');
+    await user.click(screen.getByTestId('use-path-btn'));
+
+    // Motor destravado com caminho configurado pelo usuário (origem 'configured').
+    await waitFor(() => {
+      expect(screen.queryByTestId('missing-binary-warning')).not.toBeInTheDocument();
+    });
+    const source = screen.getByTestId('engine-source');
+    expect(source).toHaveTextContent('C:\\Tools\\mpv\\mpv.exe');
+    expect(source).toHaveTextContent('configurado pelo usuário');
+
+    // Restore: volta para a descoberta automática (aqui, binário ausente).
+    await user.click(screen.getByTestId('restore-auto-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('missing-binary-warning')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('engine-source')).not.toBeInTheDocument();
+    expect(screen.getByTestId('diagnostics-info')).toHaveTextContent('Nenhum caminho configurado.');
+  });
+
+  it('caminho manual inválido (sem .exe ou iniciando com -) é rejeitado com aviso', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByTestId('missing-binary-warning');
+    const input = screen.getByTestId('binary-path-input');
+    await user.type(input, 'C:\\Tools\\mpv\\mpv');
+    await user.click(screen.getByTestId('use-path-btn'));
+    expect(screen.getByText(/Caminho inválido/)).toBeInTheDocument();
+    expect(screen.getByTestId('missing-binary-warning')).toBeInTheDocument();
+
+    await user.clear(input);
+    await user.type(input, '-force-window');
+    await user.click(screen.getByTestId('use-path-btn'));
+    expect(screen.getByText(/Caminho inválido/)).toBeInTheDocument();
+    expect(screen.getByTestId('missing-binary-warning')).toBeInTheDocument();
+  });
 });

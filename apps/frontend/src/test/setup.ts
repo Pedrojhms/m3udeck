@@ -4,6 +4,8 @@ import { afterEach } from 'vitest';
 
 afterEach(() => {
   cleanup();
+  // O stub de fullscreen começa limpo em cada teste.
+  fullscreenElement = null;
 });
 
 // jsdom não tem layout: fornece um viewport estável para a virtualização.

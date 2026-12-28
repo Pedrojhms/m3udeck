@@ -82,6 +82,25 @@ describe('controles do player (M2)', () => {
     });
   });
 
+  it('botões ±10s usam seek relativo sobre a posição atual', async () => {
+    await unlockAndPlay();
+    const user = userEvent.setup();
+
+    // A posição inicial pode ser retoma de última sessão (lastPositionSec);
+    // os botões são relativos, então comparamos com o valor atual do slider.
+    const initial = Number((screen.getByTestId('seek-slider') as HTMLInputElement).value);
+
+    await user.click(screen.getByTestId('seek-forward-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('seek-slider')).toHaveValue(String(initial + 10));
+    });
+
+    await user.click(screen.getByTestId('seek-back-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('seek-slider')).toHaveValue(String(initial));
+    });
+  });
+
   it('erro de reprodução mostra a mensagem e o retry reproduz de novo', async () => {
     window.iptvApi = createMockBridge({ engineAvailable: true, failPlayWith: 'Stream indisponível' });
     const user = userEvent.setup();

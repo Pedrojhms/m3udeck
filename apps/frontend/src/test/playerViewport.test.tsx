@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App.js';
 import { createMockBridge } from '../api/mock.js';
@@ -69,5 +69,35 @@ describe('sincronização de viewport (ResizeObserver → setViewport)', () => {
     triggerResizeObservers();
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('reenvia as bounds após resolver missing_binary (sync forçado por mudança de status)', async () => {
+    const listener = vi.fn();
+    window.iptvApi = createMockBridge({ engineAvailable: false, viewportListener: listener });
+    render(<App />);
+
+    // Binário ausente: o fluxo guiado aparece; as bounds iniciais já foram
+    // aceitas pelo motor (setViewport é sempre aceito no contrato M2) e a
+    // mudança de status força um reenvio mesmo com o retângulo inalterado.
+    await screen.findByTestId('missing-binary-warning');
+    await waitFor(() => {
+      expect(listener).toHaveBeenCalled();
+    });
+    const callsBeforeClick = listener.mock.calls.length;
+
+    // Fluxo guiado: escolher o mpv.exe destrava o motor.
+    fireEvent.click(screen.getByTestId('pick-binary-btn'));
+
+    // Sem o sync forçado, o dedupe bloquearia qualquer reenvio até um resize
+    // da janela (o retângulo não muda quando o motor destrava).
+    await waitFor(() => {
+      expect(listener.mock.calls.length).toBeGreaterThan(callsBeforeClick);
+    });
+    expect(listener).toHaveBeenLastCalledWith({ x: 0, y: 0, width: 900, height: 600, visible: true });
+
+    // Depois do reenvio, o dedupe volta a valer: resize sem mudança não repete.
+    triggerResizeObservers();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(listener).toHaveBeenCalledTimes(callsBeforeClick + 1);
   });
 });

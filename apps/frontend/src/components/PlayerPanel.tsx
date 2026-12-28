@@ -31,21 +31,40 @@ function trackLabel(track: MediaTrack): string {
   const base = track.title ?? (track.type === 'audio' ? 'Faixa de áudio' : 'Legenda');
   const lang = track.lang ? ` (${track.lang})` : '';
   const codec = track.codec ? ` · ${track.codec}` : '';
-  return `${base}${lang}${codec}`;
+  const flag = track.forced ? ' · forçada' : track.isDefault ? ' · padrão' : '';
+  return `${base}${lang}${codec}${flag}`;
+}
+
+function sourceLabel(source: NonNullable<EngineDiagnostics['source']>): string {
+  switch (source) {
+    case 'configured':
+      return 'configurada pelo usuário';
+    case 'bundled':
+      return 'empacotada com o app';
+    case 'path':
+      return 'PATH do sistema';
+    default:
+      return 'nenhuma';
+  }
 }
 
 export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostics }: PlayerPanelProps) {
   const [error, setError] = useState<string | null>(null);
   const [binaryPathInput, setBinaryPathInput] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
+  // Valor local do seek durante o arraste: evita que o slider brigue com o
+  // positionSec vindo do estado até o usuário soltar (commit no release).
+  const [seekDrag, setSeekDrag] = useState<number | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
-  // Última requisição de play bem-sucedida em estrutura: o retry a repete.
-  const lastRequestRef = useRef<PlayMediaRequest | null>(null);
-
-  usePlayerViewport(bridge, viewportRef);
+  // Última requisição de play em estrutura: o retry a repete.
+  const [lastRequest, setLastRequest] = useState<PlayMediaRequest | null>(null);
 
   const missingBinary =
     (diagnostics != null && !diagnostics.available) || state?.status === 'missing_binary';
+
+  // A viewport força o reenvio das bounds quando o motor destrava/trava
+  // (missing_binary): bounds rejeitadas não podem ficar presas no dedupe.
+  usePlayerViewport(bridge, viewportRef, missingBinary ? 'blocked' : 'ready');
 
   const run = async (action: () => Promise<void>) => {
     setError(null);
@@ -61,6 +80,7 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
       itemId: item.id,
       title: item.title,
       streamUrl: item.streamUrl,
+      category: item.category,
       headers: item.headers,
       startPositionSec: item.lastPositionSec,
     }),
@@ -70,14 +90,14 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
   const play = () => {
     if (!selected) return;
     const request = requestFor(selected);
-    lastRequestRef.current = request;
+    setLastRequest(request);
     void run(() => bridge.player.play(request));
   };
 
   const retry = () => {
-    const request = lastRequestRef.current ?? (selected ? requestFor(selected) : null);
+    const request = lastRequest ?? (selected ? requestFor(selected) : null);
     if (!request) return;
-    lastRequestRef.current = request;
+    setLastRequest(request);
     void run(() => bridge.player.play(request));
   };
 
@@ -105,9 +125,28 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
   const useManualPath = () => {
     const path = binaryPathInput.trim();
     if (!path) return;
+    // Validação leve: o caminho deve apontar para o executável (terminado em
+    // .exe) e não pode começar com "-" (evita argument injection no mpv).
+    if (path.startsWith('-') || !path.toLowerCase().endsWith('.exe')) {
+      setError('Caminho inválido: informe o mpv.exe (terminado em .exe, sem iniciar com "-").');
+      return;
+    }
     setError(null);
     bridge.player
       .setBinaryPath(path)
+      .then((next) => {
+        onDiagnostics(next);
+        setBinaryPathInput('');
+      })
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
+  };
+
+  // Restore automático: setBinaryPath(null) limpa o override do usuário e
+  // reexecuta a descoberta (configurada → empacotada → PATH).
+  const restoreAuto = () => {
+    setError(null);
+    bridge.player
+      .setBinaryPath(null)
       .then((next) => {
         onDiagnostics(next);
         setBinaryPathInput('');
@@ -140,9 +179,11 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
   const status = state?.status ?? 'idle';
   const isPlaying = status === 'playing';
   const isPaused = status === 'paused';
-  const isVod = state?.durationSec != null && state.durationSec > 0;
-  const showSeekBar = isVod && status !== 'idle' && status !== 'missing_binary';
-  const showLiveBadge = !isVod && status !== 'idle' && status !== 'missing_binary';
+  // `seekable` é a verdade do contrato; o fallback por duração cobre snapshots
+  // antigos (retrocompatibilidade). seekable === false → selo "Ao vivo".
+  const seekEnabled = state?.seekable ?? (state?.durationSec != null && state.durationSec > 0);
+  const showSeekBar = seekEnabled && status !== 'idle' && status !== 'missing_binary';
+  const showLiveBadge = !seekEnabled && status !== 'idle' && status !== 'missing_binary';
   const audioTracks = (state?.tracks ?? []).filter((track) => track.type === 'audio');
   const subTracks = (state?.tracks ?? []).filter((track) => track.type === 'sub');
   const selectedAudioId = audioTracks.find((track) => track.selected)?.id ?? null;
@@ -179,6 +220,7 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
               ) : (
                 'Nenhum caminho configurado.'
               )}
+              {diagnostics.source != null ? <> · Origem: {sourceLabel(diagnostics.source)}</> : null}
               {diagnostics.version != null ? <> · Versão: {diagnostics.version}</> : null}
               {diagnostics.errorMessage != null ? <> · {diagnostics.errorMessage}</> : null}
             </p>
@@ -222,6 +264,17 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
         )}
       </div>
 
+      {diagnostics != null && diagnostics.configuredPath != null ? (
+        <div className="player-engine-source" data-testid="engine-source">
+          <span>
+            Binário: <code>{diagnostics.configuredPath}</code> (configurado pelo usuário)
+          </span>
+          <button type="button" data-testid="restore-auto-btn" onClick={restoreAuto}>
+            Restaurar detecção automática
+          </button>
+        </div>
+      ) : null}
+
       <div className="player-status">
         <span className={`player-status-badge status-${status}`} data-testid="player-status">
           {status}
@@ -250,7 +303,7 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
           <button
             type="button"
             data-testid="retry-btn"
-            disabled={lastRequestRef.current == null && selected == null}
+            disabled={lastRequest == null && selected == null}
             onClick={retry}
           >
             Tentar novamente
@@ -267,9 +320,32 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
             step={1}
             data-testid="seek-slider"
             aria-label="Posição da reprodução"
-            value={Math.min(state?.positionSec ?? 0, state?.durationSec ?? 0)}
-            onChange={(event) => void run(() => bridge.player.seek(Number(event.target.value)))}
+            value={seekDrag ?? Math.min(state?.positionSec ?? 0, state?.durationSec ?? 0)}
+            onChange={(event) => {
+              const next = Number(event.target.value);
+              setSeekDrag(next);
+              void run(() => bridge.player.seek(next));
+            }}
+            onPointerUp={() => setSeekDrag(null)}
+            onKeyUp={() => setSeekDrag(null)}
+            onBlur={() => setSeekDrag(null)}
           />
+          <button
+            type="button"
+            data-testid="seek-back-btn"
+            aria-label="Voltar 10 segundos"
+            onClick={() => void run(() => bridge.player.seek(-10, 'relative'))}
+          >
+            −10s
+          </button>
+          <button
+            type="button"
+            data-testid="seek-forward-btn"
+            aria-label="Avançar 10 segundos"
+            onClick={() => void run(() => bridge.player.seek(10, 'relative'))}
+          >
+            +10s
+          </button>
         </div>
       ) : null}
       {showLiveBadge ? (
