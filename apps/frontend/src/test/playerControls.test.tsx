@@ -28,6 +28,8 @@ describe('controles do player (M2)', () => {
     const seek = screen.getByTestId('seek-slider');
     expect(seek).toHaveAttribute('max', '3600');
     fireEvent.change(seek, { target: { value: '120' } });
+    // O commit acontece no release do arraste (pointerup), não durante o arraste.
+    fireEvent.pointerUp(seek);
 
     await waitFor(() => {
       expect(screen.getByTestId('seek-slider')).toHaveValue('120');

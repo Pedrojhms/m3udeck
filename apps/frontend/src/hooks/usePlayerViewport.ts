@@ -3,6 +3,16 @@ import type { IptvBridgeApi, PlayerViewportBounds } from '@iptv/contracts';
 
 type RafHandle = number;
 
+function sameBounds(a: PlayerViewportBounds, b: PlayerViewportBounds): boolean {
+  return (
+    a.x === b.x &&
+    a.y === b.y &&
+    a.width === b.width &&
+    a.height === b.height &&
+    a.visible === b.visible
+  );
+}
+
 /**
  * Mantém a viewport do player sincronizada com o motor nativo (`mpv`):
  * observa o elemento com `ResizeObserver` e também resize/scroll da janela,
@@ -20,7 +30,8 @@ type RafHandle = number;
  *
  * Erros do `setViewport` não marcam as bounds como enviadas: enquanto o motor
  * rejeita (ex.: `missing_binary`), a próxima medição ou mudança de `syncKey`
- * reenvia as mesmas bounds.
+ * reenvia as mesmas bounds. Envios em voo não são duplicados: medições
+ * intermediárias ficam pendentes e são reenviadas ao concluir o envio atual.
  */
 export function usePlayerViewport(
   bridge: IptvBridgeApi,
@@ -54,6 +65,11 @@ export function usePlayerViewport(
 
     let disposed = false;
     let frame: RafHandle | null = null;
+    // Guarda de envios em voo: eventos do ResizeObserver antes da confirmação
+    // não duplicam o envio — a medição mais recente fica pendente e é
+    // reenviada quando o envio atual conclui.
+    let sending = false;
+    let pending: PlayerViewportBounds | null = null;
 
     const sync = (): void => {
       if (disposed) return;
@@ -66,23 +82,32 @@ export function usePlayerViewport(
         visible: rect.width > 0 && rect.height > 0,
       };
       const previous = lastSentRef.current;
-      if (
-        previous != null &&
-        previous.x === bounds.x &&
-        previous.y === bounds.y &&
-        previous.width === bounds.width &&
-        previous.height === bounds.height &&
-        previous.visible === bounds.visible
-      ) {
+      if (previous != null && sameBounds(previous, bounds)) {
+        return;
+      }
+      if (sending) {
+        pending = bounds;
         return;
       }
       // Só registra como enviadas após confirmação do motor: uma bounds
       // rejeitada permanece pendente e a próxima medição/syncKey reenvia.
+      sending = true;
       void bridge.player.setViewport(bounds).then(
         () => {
-          if (!disposed) lastSentRef.current = bounds;
+          sending = false;
+          if (disposed) return;
+          lastSentRef.current = bounds;
+          const next = pending;
+          pending = null;
+          if (next != null) sync();
         },
-        () => undefined,
+        () => {
+          sending = false;
+          if (disposed) return;
+          const next = pending;
+          pending = null;
+          if (next != null) sync();
+        },
       );
     };
 

@@ -61,6 +61,10 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
 
   const missingBinary =
     (diagnostics != null && !diagnostics.available) || state?.status === 'missing_binary';
+  // O contrato (packages/contracts/src/player.ts) reporta o motivo estruturado
+  // da verificação do binário: 'invalid_binary' quando o caminho configurado
+  // existe mas não é um mpv válido. O aviso ramifica o texto por esse status.
+  const invalidBinary = diagnostics?.status === 'invalid_binary';
 
   // A viewport força o reenvio das bounds quando o motor destrava/trava
   // (missing_binary): bounds rejeitadas não podem ficar presas no dedupe.
@@ -154,6 +158,14 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
       .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
   };
 
+  // Commit do seek só no release do arraste (pointerup/keyup/blur): durante o
+  // arraste apenas o valor local muda, sem inundar o IPC. O valor local é
+  // liberado após o seek confirmar, evitando o piscar de volta para a
+  // posição antiga antes do novo snapshot chegar.
+  const commitSeek = (value: number): void => {
+    void run(() => bridge.player.seek(value)).then(() => setSeekDrag(null));
+  };
+
   // Fullscreen: o contrato não expõe canal IPC dedicado, então a UI usa a
   // Fullscreen API do renderer sobre a própria viewport do player; os bounds
   // seguem sincronizados via setViewport e o motor reposiciona a janela.
@@ -182,8 +194,15 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
   // `seekable` é a verdade do contrato; o fallback por duração cobre snapshots
   // antigos (retrocompatibilidade). seekable === false → selo "Ao vivo".
   const seekEnabled = state?.seekable ?? (state?.durationSec != null && state.durationSec > 0);
-  const showSeekBar = seekEnabled && status !== 'idle' && status !== 'missing_binary';
-  const showLiveBadge = !seekEnabled && status !== 'idle' && status !== 'missing_binary';
+  const mediaActive = status !== 'idle' && status !== 'missing_binary';
+  // O slider absoluto só faz sentido com duração conhecida; ao vivo com DVR
+  // (seekable sem duração) mantém apenas os saltos relativos ±10s.
+  const showSeekControls = seekEnabled && mediaActive;
+  const showSeekBar = showSeekControls && state?.durationSec != null;
+  // Selo "Ao vivo" apenas em reprodução de fato: loading/error são transitórios
+  // e um VOD não deve piscar o selo com seekable falso momentâneo.
+  const showLiveBadge =
+    !seekEnabled && (status === 'playing' || status === 'paused' || status === 'buffering');
   const audioTracks = (state?.tracks ?? []).filter((track) => track.type === 'audio');
   const subTracks = (state?.tracks ?? []).filter((track) => track.type === 'sub');
   const selectedAudioId = audioTracks.find((track) => track.selected)?.id ?? null;
@@ -204,9 +223,17 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
 
       {missingBinary ? (
         <div className="player-warning" data-testid="missing-binary-warning" role="alert">
-          <p>
-            Motor <code>mpv</code> não encontrado. Conclua o fluxo guiado para reproduzir:
-          </p>
+          {invalidBinary ? (
+            <p data-testid="invalid-binary-message">
+              Binário configurado inválido:{' '}
+              <code>{diagnostics?.configuredPath ?? diagnostics?.binaryPath ?? 'caminho informado'}</code>{' '}
+              não é um executável <code>mpv</code> válido.
+            </p>
+          ) : (
+            <p>
+              Motor <code>mpv</code> não encontrado. Conclua o fluxo guiado para reproduzir:
+            </p>
+          )}
           <ol className="player-steps">
             <li>Escolha o executável <code>mpv.exe</code> ou informe o caminho manualmente.</li>
             <li>Confirme com <strong>Diagnosticar</strong> até o motor aparecer como disponível.</li>
@@ -232,6 +259,11 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
             <button type="button" data-testid="re-diagnose-btn" onClick={reDiagnose}>
               Diagnosticar
             </button>
+            {invalidBinary ? (
+              <button type="button" data-testid="restore-auto-warning-btn" onClick={restoreAuto}>
+                Restaurar detecção automática
+              </button>
+            ) : null}
           </div>
           <div className="location-row">
             <input
@@ -264,7 +296,7 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
         )}
       </div>
 
-      {diagnostics != null && diagnostics.configuredPath != null ? (
+      {diagnostics != null && diagnostics.configuredPath != null && !invalidBinary ? (
         <div className="player-engine-source" data-testid="engine-source">
           <span>
             Binário: <code>{diagnostics.configuredPath}</code> (configurado pelo usuário)
@@ -311,25 +343,29 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
         </div>
       ) : null}
 
-      {showSeekBar ? (
+      {showSeekControls ? (
         <div className="player-seek">
-          <input
-            type="range"
-            min={0}
-            max={state?.durationSec ?? 0}
-            step={1}
-            data-testid="seek-slider"
-            aria-label="Posição da reprodução"
-            value={seekDrag ?? Math.min(state?.positionSec ?? 0, state?.durationSec ?? 0)}
-            onChange={(event) => {
-              const next = Number(event.target.value);
-              setSeekDrag(next);
-              void run(() => bridge.player.seek(next));
-            }}
-            onPointerUp={() => setSeekDrag(null)}
-            onKeyUp={() => setSeekDrag(null)}
-            onBlur={() => setSeekDrag(null)}
-          />
+          {showSeekBar ? (
+            <input
+              type="range"
+              min={0}
+              max={state?.durationSec ?? 0}
+              step={1}
+              data-testid="seek-slider"
+              aria-label="Posição da reprodução"
+              value={seekDrag ?? Math.min(state?.positionSec ?? 0, state?.durationSec ?? 0)}
+              onChange={(event) => setSeekDrag(Number(event.target.value))}
+              onPointerUp={() => {
+                if (seekDrag != null) commitSeek(seekDrag);
+              }}
+              onKeyUp={() => {
+                if (seekDrag != null) commitSeek(seekDrag);
+              }}
+              onBlur={() => {
+                if (seekDrag != null) commitSeek(seekDrag);
+              }}
+            />
+          ) : null}
           <button
             type="button"
             data-testid="seek-back-btn"

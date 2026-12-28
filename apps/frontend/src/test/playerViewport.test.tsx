@@ -71,6 +71,31 @@ describe('sincronização de viewport (ResizeObserver → setViewport)', () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
+  it('reenvia as mesmas bounds quando o setViewport rejeita (confirmação só no then)', async () => {
+    const bridge = createMockBridge({ engineAvailable: true });
+    const setViewport = vi
+      .spyOn(bridge.player, 'setViewport')
+      .mockRejectedValueOnce(new Error('motor travado'));
+    window.iptvApi = bridge;
+    render(<App />);
+
+    // Primeira medição rejeitada: as bounds não são marcadas como enviadas.
+    await waitFor(() => {
+      expect(setViewport).toHaveBeenCalledTimes(1);
+    });
+
+    // O próximo resize reenvia as MESMAS bounds; confirmado, o dedupe volta.
+    triggerResizeObservers();
+    await waitFor(() => {
+      expect(setViewport).toHaveBeenCalledTimes(2);
+    });
+    expect(setViewport.mock.calls[1]![0]).toEqual(setViewport.mock.calls[0]![0]);
+
+    triggerResizeObservers();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(setViewport).toHaveBeenCalledTimes(2);
+  });
+
   it('reenvia as bounds após resolver missing_binary (sync forçado por mudança de status)', async () => {
     const listener = vi.fn();
     window.iptvApi = createMockBridge({ engineAvailable: false, viewportListener: listener });

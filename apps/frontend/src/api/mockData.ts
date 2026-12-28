@@ -18,6 +18,11 @@ export interface MockOptions {
   playLoadingMs?: number;
   /** Quando definido, o próximo `play()` falha com esta mensagem (consumida na primeira tentativa). */
   failPlayWith?: string;
+  /**
+   * Simula um binário configurado que não é mpv: `setBinaryPath` marca o
+   * caminho como inválido (`status: 'invalid_binary'`, `available: false`).
+   */
+  invalidBinary?: boolean;
   /** Callback invocado a cada `player.setViewport()` (permite asserções de sincronização). */
   viewportListener?: (bounds: PlayerViewportBounds) => void;
 }

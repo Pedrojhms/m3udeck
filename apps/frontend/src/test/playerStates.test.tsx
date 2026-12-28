@@ -85,6 +85,13 @@ describe('estados loading/buffering/error do player', () => {
     expect(screen.queryByTestId('seek-slider')).not.toBeInTheDocument();
     expect(screen.getByTestId('player-live')).toBeInTheDocument();
   });
+
+  it('seekable=false com duração > 0 esconde o seek e mostra o selo Ao vivo', () => {
+    // Caso definido pela spec: o selo "Ao vivo" vale por seekable, não por duração.
+    renderPanel(makeState({ status: 'playing', durationSec: 3600, seekable: false }));
+    expect(screen.queryByTestId('seek-slider')).not.toBeInTheDocument();
+    expect(screen.getByTestId('player-live')).toBeInTheDocument();
+  });
 });
 
 describe('revision monotônico (usePlayerState)', () => {

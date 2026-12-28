@@ -145,4 +145,37 @@ describe('painel do player', () => {
     expect(screen.getByText(/Caminho inválido/)).toBeInTheDocument();
     expect(screen.getByTestId('missing-binary-warning')).toBeInTheDocument();
   });
+
+  it('status invalid_binary ramifica o aviso: caminho em destaque + restaurar detecção', async () => {
+    const user = userEvent.setup();
+    window.iptvApi = createMockBridge({
+      engineAvailable: false,
+      invalidBinary: true,
+      pickBinaryPathValue: 'C:\\Tools\\fake\\not-mpv.exe',
+    });
+    render(<App />);
+
+    // Sem caminho configurado ainda: aviso de binário ausente.
+    await screen.findByTestId('missing-binary-warning');
+    expect(screen.getByTestId('missing-binary-warning')).toHaveTextContent('Motor');
+
+    // O usuário aponta um .exe que não é mpv: o aviso ramifica por status.
+    await user.click(screen.getByTestId('pick-binary-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('missing-binary-warning')).toHaveTextContent(
+        'Binário configurado inválido',
+      );
+    });
+    expect(screen.getByTestId('missing-binary-warning')).toHaveTextContent(
+      'C:\\Tools\\fake\\not-mpv.exe',
+    );
+    expect(screen.getByTestId('restore-auto-warning-btn')).toBeInTheDocument();
+
+    // Restaurar a detecção automática volta ao aviso de binário ausente.
+    await user.click(screen.getByTestId('restore-auto-warning-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('missing-binary-warning')).toHaveTextContent('Motor');
+    });
+    expect(screen.queryByTestId('restore-auto-warning-btn')).not.toBeInTheDocument();
+  });
 });

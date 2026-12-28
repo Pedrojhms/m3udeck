@@ -57,6 +57,9 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
   let binaryPath = engineAvailable ? defaultBinaryPath : null;
   // true quando o usuário definiu um override via setBinaryPath (origem 'configured').
   let userConfigured = false;
+  // Opção do mock: o caminho informado pelo usuário não é um mpv válido.
+  const invalidBinary = options.invalidBinary ?? false;
+  let binaryInvalid = false;
   const pickFilePath = options.pickFilePath ?? 'C:\\Users\\demo\\Downloads\\nova-playlist.m3u8';
   const pickBinary = options.pickBinaryPathValue ?? 'C:\\Tools\\mpv\\mpv.exe';
   const durationSec = options.durationSec === undefined ? 3600 : options.durationSec;
@@ -100,16 +103,23 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
 
   function diagnostics(): EngineDiagnostics {
     const available = engineAvailable && binaryPath != null;
+    const status: NonNullable<EngineDiagnostics['status']> = available
+      ? 'ready'
+      : binaryInvalid
+        ? 'invalid_binary'
+        : 'missing_binary';
     return {
       available,
-      status: available ? 'ready' : 'missing_binary',
-      source: !available ? 'none' : userConfigured ? 'configured' : 'bundled',
+      status,
+      source: !available && !binaryInvalid ? 'none' : userConfigured ? 'configured' : 'bundled',
       configuredPath: userConfigured ? binaryPath : null,
       binaryPath,
       version: available ? 'mpv 0.39.0' : null,
       errorMessage: available
         ? null
-        : 'Binário mpv.exe não encontrado. Escolha o caminho do executável.',
+        : binaryInvalid
+          ? 'O binário informado não é um executável mpv válido.'
+          : 'Binário mpv.exe não encontrado. Escolha o caminho do executável.',
     };
   }
 
@@ -261,12 +271,16 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
         if (path == null) {
           // Limpa o override do usuário e reexecuta a descoberta automática.
           userConfigured = false;
+          binaryInvalid = false;
           engineAvailable = initialEngineAvailable;
           binaryPath = engineAvailable ? defaultBinaryPath : null;
         } else {
           userConfigured = true;
           binaryPath = path;
-          engineAvailable = true;
+          // O motor verifica o caminho informado: com a opção do mock, o
+          // binário existe mas não é um mpv válido (status 'invalid_binary').
+          binaryInvalid = invalidBinary;
+          engineAvailable = !invalidBinary;
         }
         playerState.engineBinaryPath = binaryPath;
         if (engineAvailable && playerState.status === 'missing_binary') playerState.status = 'idle';
@@ -331,6 +345,8 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
         playerState.currentTitle = null;
         playerState.positionSec = 0;
         playerState.durationSec = null;
+        playerState.seekable = false;
+        playerState.errorMessage = null;
         playerState.tracks = [];
         emitState();
       },
