@@ -5,10 +5,11 @@ import { IPC_CHANNELS } from '@iptv/contracts';
 import { CatalogService } from './catalog.js';
 import type { IpcDependencies } from './ipc.js';
 import { registerIpcHandlers } from './ipc.js';
+import { MpvPlayerEngine } from './player-engine.js';
 import { PlaylistService } from './playlists.js';
-import { PlayerStub } from './player-stub.js';
 import { Store } from './store.js';
 import { SyncService } from './sync.js';
+import { ElectronViewportHost } from './viewport-host.js';
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -16,15 +17,42 @@ function resolveStoreDir(): string {
   return path.join(app.getPath('userData'), 'iptv-data');
 }
 
+/** Diretórios onde procurar `bin/mpv/mpv.exe` (ADR-001: resources empacotado). */
+function resolveResourcesDirs(): string[] {
+  const dirs = new Set<string>();
+  if (app.isPackaged) {
+    dirs.add(process.resourcesPath);
+  } else {
+    // Em dev, o repositório raiz fica dois níveis acima de apps/backend.
+    // No app empacotado esses dirs não existem e não devem entrar
+    // (nitpick 16): só `resourcesPath` é válido quando empacotado.
+    dirs.add(app.getAppPath());
+    dirs.add(path.resolve(moduleDir, '..', '..', '..'));
+  }
+  return [...dirs];
+}
+
+let viewportHost: ElectronViewportHost | null = null;
+
 function createServices(): IpcDependencies {
   const store = new Store(resolveStoreDir());
   const sync = new SyncService(store);
   const playlists = new PlaylistService(store, sync);
   const catalog = new CatalogService(store);
-  const player = new PlayerStub();
-  // Toda mutação do stub é emitida para as janelas abertas (canal PLAYER_STATE_CHANGED).
+  viewportHost = new ElectronViewportHost(() => mainWindow);
+  const player = new MpvPlayerEngine({
+    store,
+    resourcesDirs: resolveResourcesDirs(),
+    // a viewport dedicada é janela filha da principal: bounds em DIPs relativos
+    // à área de conteúdo são convertidos pelo Main (ADR-001).
+    viewport: viewportHost,
+  });
+  // Toda mutação do motor é emitida para as janelas abertas (canal PLAYER_STATE_CHANGED).
   player.onChange((state) => {
+    const viewportWin = viewportHost?.getWindow() ?? null;
     for (const win of BrowserWindow.getAllWindows()) {
+      // a janela da viewport não tem página: não recebe broadcast (nitpick 17)
+      if (viewportWin !== null && win.id === viewportWin.id) continue;
       win.webContents.send(IPC_CHANNELS.PLAYER_STATE_CHANGED, state);
     }
   });
@@ -45,6 +73,10 @@ async function createWindow(services: IpcDependencies): Promise<BrowserWindow> {
       nodeIntegration: false,
       sandbox: true,
     },
+  });
+  mainWindow = win;
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null;
   });
 
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
@@ -73,10 +105,14 @@ async function createWindow(services: IpcDependencies): Promise<BrowserWindow> {
   return win;
 }
 
+let currentServices: IpcDependencies | null = null;
+let mainWindow: BrowserWindow | null = null;
+
 void app.whenReady().then(async () => {
   // Serviços e handlers IPC registrados uma única vez (fora de createWindow),
   // evitando canal duplicado quando `activate` recria a janela.
   const services = createServices();
+  currentServices = services;
   registerIpcHandlers(services);
 
   await createWindow(services);
@@ -90,4 +126,20 @@ void app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => {
   app.quit();
+});
+
+// Encerramento limpo do processo mpv filho (ADR-001 Segurança): nunca deixa
+// zumbis no Windows. `before-quit` é interceptado uma única vez: aguarda o
+// `dispose()` (envia `quit` pelo IPC e mata o processo) e então sai de fato.
+let quitting = false;
+app.on('before-quit', (event) => {
+  if (quitting) return;
+  const player = currentServices?.player;
+  if (player === undefined) return;
+  event.preventDefault();
+  quitting = true;
+  void player
+    .dispose()
+    .catch(() => undefined)
+    .finally(() => app.quit());
 });

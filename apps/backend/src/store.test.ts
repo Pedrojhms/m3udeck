@@ -96,4 +96,27 @@ describe('Store', () => {
     expect(store.toggleFavorite('x')).toBe(false);
     expect(store.loadFavorites().has('x')).toBe(false);
   });
+
+  it('findItemById faz lookup indexado e invalida ao substituir/remover (nitpick 6)', () => {
+    const store = makeStore();
+    store.replaceItemsForSource('s1', [item('a1', 's1', 'A1'), item('a2', 's1', 'A2')]);
+    expect(store.findItemById('a1')?.title).toBe('A1');
+    expect(store.findItemById('a2')?.title).toBe('A2');
+    expect(store.findItemById('z')).toBeUndefined();
+    // substituição invalida o índice
+    store.replaceItemsForSource('s1', [item('b1', 's1', 'B1')]);
+    expect(store.findItemById('a1')).toBeUndefined();
+    expect(store.findItemById('b1')?.title).toBe('B1');
+    // remoção também invalida
+    store.removeItemsForSource('s1');
+    expect(store.findItemById('b1')).toBeUndefined();
+  });
+
+  it('saveSettings mescla em vez de sobrescrever (nitpick 19)', () => {
+    const store = makeStore();
+    store.saveSettings({ mpvBinaryPath: 'C:/tools/mpv.exe' });
+    // uma segunda gravação (mesmo vazia) não pode perder a primeira chave
+    store.saveSettings({});
+    expect(store.loadSettings().mpvBinaryPath).toBe('C:/tools/mpv.exe');
+  });
 });

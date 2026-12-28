@@ -1,0 +1,123 @@
+import { BrowserWindow } from 'electron';
+import type { PlayerViewportBounds } from '@iptv/contracts';
+
+/**
+ * Viewport dedicada do vídeo (ADR-001): janela filha sem moldura, fora da
+ * barra de tarefas e sem foco, que o mpv preenche via `--wid=<HWND>`. A UI
+ * React posiciona/redimensiona esta janela enviando `PlayerViewportBounds`
+ * por IPC (`PLAYER_SET_VIEWPORT`); os bounds chegam em CSS pixels (DIPs)
+ * relativos à área de conteúdo da janela principal e o Main converte para
+ * coordenadas de tela. Os últimos bounds válidos são guardados e aplicados
+ * assim que a janela existir (inclusive antes do primeiro play).
+ */
+export interface ViewportHost {
+  /** Cria a janela se necessário e retorna o HWND nativo. */
+  ensure(): number;
+  setBounds(bounds: PlayerViewportBounds): void;
+  /** Janela filha atual (para exclusão de broadcasts), ou null se não criada. */
+  getWindow(): BrowserWindow | null;
+  destroy(): void;
+}
+
+export class ElectronViewportHost implements ViewportHost {
+  private win: BrowserWindow | null = null;
+  private hwnd = 0;
+  private lastBounds: PlayerViewportBounds | null = null;
+  private parentListener: {
+    parent: BrowserWindow;
+    listener: () => void;
+  } | null = null;
+
+  constructor(private readonly getParent: () => BrowserWindow | null) {}
+
+  ensure(): number {
+    if (this.win === null || this.win.isDestroyed()) {
+      const parent = this.getParent();
+      this.win = new BrowserWindow({
+        width: 640,
+        height: 360,
+        show: false,
+        frame: false,
+        ...(parent !== null && !parent.isDestroyed() ? { parent } : {}),
+        skipTaskbar: true,
+        focusable: false,
+        backgroundColor: '#000000',
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+      });
+      this.win.on('closed', () => {
+        this.win = null;
+        this.detachParentListener();
+      });
+      const handle = this.win.getNativeWindowHandle();
+      this.hwnd = handle.length >= 8 ? Number(handle.readBigUInt64LE()) : handle.readUInt32LE();
+      this.attachParentListener();
+      this.applyBounds();
+    }
+    return this.hwnd;
+  }
+
+  setBounds(bounds: PlayerViewportBounds): void {
+    this.lastBounds = { ...bounds };
+    this.applyBounds();
+  }
+
+  getWindow(): BrowserWindow | null {
+    return this.win !== null && !this.win.isDestroyed() ? this.win : null;
+  }
+
+  /**
+   * Janela owned no Windows não se move junto com a dona: sem esta
+   * assinatura, o vídeo fica parado na posição antiga da tela quando o
+   * usuário arrasta/redimensiona a janela principal.
+   */
+  private attachParentListener(): void {
+    this.detachParentListener();
+    const parent = this.getParent();
+    if (parent === null || parent.isDestroyed()) return;
+    const listener = (): void => this.applyBounds();
+    // registros explícitos: o overload de BrowserWindow.on é por nome de
+    // evento e não aceita a união de PARENT_EVENTS
+    parent.on('move', listener);
+    parent.on('resize', listener);
+    parent.on('maximize', listener);
+    parent.on('unmaximize', listener);
+    parent.on('restore', listener);
+    this.parentListener = { parent, listener };
+  }
+
+  private detachParentListener(): void {
+    if (this.parentListener === null) return;
+    const { parent, listener } = this.parentListener;
+    parent.off('move', listener);
+    parent.off('resize', listener);
+    parent.off('maximize', listener);
+    parent.off('unmaximize', listener);
+    parent.off('restore', listener);
+    this.parentListener = null;
+  }
+
+  private applyBounds(): void {
+    const bounds = this.lastBounds;
+    if (bounds === null || this.win === null || this.win.isDestroyed()) return;
+    const parent = this.getParent();
+    const origin =
+      parent !== null && !parent.isDestroyed() ? parent.getContentBounds() : { x: 0, y: 0 };
+    this.win.setBounds({
+      x: origin.x + Math.round(bounds.x),
+      y: origin.y + Math.round(bounds.y),
+      width: Math.max(0, Math.round(bounds.width)),
+      height: Math.max(0, Math.round(bounds.height)),
+    });
+    if (bounds.visible) {
+      this.win.showInactive();
+    } else {
+      this.win.hide();
+    }
+  }
+
+  destroy(): void {
+    this.detachParentListener();
+    this.win?.destroy();
+    this.win = null;
+  }
+}
