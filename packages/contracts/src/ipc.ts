@@ -104,7 +104,9 @@ export interface IptvBridgeApi {
     /**
      * Atualiza os bounds da viewport do player. Sempre aceito (inclusive nos
      * estados `'idle'` e `'missing_binary'`), persistindo os últimos bounds
-     * válidos e rejeitando apenas valores não finitos ou negativos.
+     * válidos. Validação: `width`/`height` devem ser finitos e `>= 0`; `x`/`y`
+     * aceitam qualquer valor finito (negativos são legítimos quando o painel
+     * está rolado e o container fica acima do topo da área de conteúdo).
      */
     setViewport(bounds: PlayerViewportBounds): Promise<void>;
     getState(): Promise<PlayerState>;
