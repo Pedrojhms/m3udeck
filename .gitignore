@@ -17,6 +17,12 @@ build/
 *.log
 coverage/
 
+# Playlists reais de teste (nunca commitar; fixtures sintéticas em apps/backend/src/parser/test fixtures)
+channels/
+
+# Worktrees do Kanban
+.worktrees/
+
 # Bundled external binaries (downloaded during build/setup)
 resources/bin/mpv/*.exe
 resources/bin/mpv/*.dll
