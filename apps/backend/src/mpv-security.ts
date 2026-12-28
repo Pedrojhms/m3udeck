@@ -2,11 +2,13 @@ import type { StreamHttpHeaders } from '@iptv/contracts';
 
 /**
  * Sanitização de entradas do player (ADR-001 Segurança):
- * - URLs de stream: somente `http:`/`https:` ou caminho local absoluto;
- *   rejeita strings iniciadas por `-` (argument injection no mpv) e
- *   caracteres de controle.
- * - Headers HTTP: remove caracteres de controle e vírgulas (o mpv separa
- *   campos por vírgula em `--http-header-fields`).
+ * - URLs de stream: somente `http:`/`https:` ou caminho local absoluto de
+ *   unidade (arquivo importado explicitamente); caminhos UNC são rejeitados
+ *   (o Windows enviaria o hash NTLM do usuário ao servidor SMB); rejeita
+ *   strings iniciadas por `-` (argument injection no mpv) e caracteres de
+ *   controle.
+ * - Headers HTTP: remove caracteres de controle e vírgulas; viram flags
+ *   dedicadas `--user-agent=`/`--referrer=` no spawn (sem parsing de lista).
  */
 
 function hasControlChars(value: string): boolean {
@@ -26,10 +28,8 @@ function stripControlChars(value: string): string {
   return out;
 }
 
-function isAbsoluteLocalPath(value: string): boolean {
-  return (
-    /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\') || value.startsWith('/')
-  );
+function isDriveAbsoluteLocalPath(value: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('/');
 }
 
 export function sanitizeStreamUrl(raw: string): string {
@@ -43,7 +43,10 @@ export function sanitizeStreamUrl(raw: string): string {
   if (hasControlChars(url)) {
     throw new Error('URL de stream contém caracteres de controle');
   }
-  if (isAbsoluteLocalPath(url)) {
+  if (url.startsWith('\\\\')) {
+    throw new Error('Caminho UNC não permitido (risco de vazamento NTLM)');
+  }
+  if (isDriveAbsoluteLocalPath(url)) {
     return url;
   }
   if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(url)) {
@@ -58,10 +61,7 @@ export function sanitizeStreamUrl(raw: string): string {
     }
     return url;
   }
-  if (!isAbsoluteLocalPath(url)) {
-    throw new Error('URL de stream inválida');
-  }
-  return url;
+  throw new Error('URL de stream inválida');
 }
 
 function cleanHeaderValue(value: string): string {
@@ -82,10 +82,10 @@ export function sanitizeHttpHeaders(headers?: StreamHttpHeaders): StreamHttpHead
   return out.userAgent !== undefined || out.referrer !== undefined ? out : undefined;
 }
 
-/** Monta o valor de `--http-header-fields` (campos separados por vírgula). */
-export function buildHttpHeaderFields(headers?: StreamHttpHeaders): string | undefined {
-  const parts: string[] = [];
-  if (headers?.userAgent !== undefined) parts.push(`User-Agent: ${headers.userAgent}`);
-  if (headers?.referrer !== undefined) parts.push(`Referer: ${headers.referrer}`);
-  return parts.length > 0 ? parts.join(',') : undefined;
+/** Flags dedicadas do mpv para headers HTTP (evita o parsing de `--http-header-fields`). */
+export function buildHeaderArgs(headers?: StreamHttpHeaders): string[] {
+  const args: string[] = [];
+  if (headers?.userAgent !== undefined) args.push(`--user-agent=${headers.userAgent}`);
+  if (headers?.referrer !== undefined) args.push(`--referrer=${headers.referrer}`);
+  return args;
 }

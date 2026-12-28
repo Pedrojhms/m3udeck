@@ -1,32 +1,46 @@
+import { createServer, type Socket } from 'node:net';
+import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
-import { Readable } from 'node:stream';
-import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PlayerState, PlayerViewportBounds } from '@iptv/contracts';
-import { MISSING_BINARY_MESSAGE, MpvPlayerEngine, type IPlayerEngine } from './player-engine.js';
-import { MpvIpcClient, type IpcClient, type IpcEvent } from './mpv-ipc.js';
-import type { SpawnOptions, SpawnedProcess } from './spawn.js';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  INVALID_BINARY_MESSAGE,
+  MISSING_BINARY_MESSAGE,
+  MpvPlayerEngine,
+  type IPlayerEngine,
+} from './player-engine.js';
+import type { IpcClient, IpcEvent } from './mpv-ipc.js';
+import { MpvIpcClient } from './mpv-ipc.js';
+import type { SpawnFn, SpawnedProcess } from './spawn.js';
 import { Store } from './store.js';
-import type { ViewportHost } from './viewport-host.js';
 
-type CloseListener = (code: number | null, signal: string | null) => void;
+/**
+ * Testes do motor mpv com um servidor fake em Named Pipe real: o harness
+ * espelha o protocolo do mpv (reply por request_id, property-change,
+ * file-loaded, end-file) sem depender de binário externo.
+ */
 
-/** Servidor mpv falso: speaks o protocolo JSON IPC num named pipe real. */
+let harnessSeq = 0;
+
 class FakeMpvServer {
+  readonly pipeName: string;
   readonly commands: unknown[][] = [];
-  trackList: unknown[] = [];
+  tracks: unknown[] = [];
   duration: number | null = null;
-  private readonly server: net.Server;
-  private readonly sockets = new Set<net.Socket>();
+  seekable = true;
+  readonly failCommands = new Set<string>();
+  private server: ReturnType<typeof createServer>;
+  private readonly sockets = new Set<Socket>();
+  private started: Promise<void>;
 
-  constructor(readonly pipeName: string) {
-    this.server = net.createServer((socket) => {
+  constructor(pipeName: string) {
+    this.pipeName = pipeName;
+    this.server = createServer((socket) => {
       this.sockets.add(socket);
-      socket.on('close', () => this.sockets.delete(socket));
-      let buffer = '';
       socket.setEncoding('utf8');
+      let buffer = '';
       socket.on('data', (chunk: string) => {
         buffer += chunk;
         let index = buffer.indexOf('\n');
@@ -37,489 +51,706 @@ class FakeMpvServer {
           index = buffer.indexOf('\n');
         }
       });
+      socket.on('close', () => this.sockets.delete(socket));
     });
-    this.server.listen(this.pipeName);
+    this.started = new Promise((resolve) => {
+      this.server.once('listening', resolve);
+      this.server.listen(this.pipeName);
+    });
   }
 
-  private handleLine(line: string, socket: net.Socket): void {
-    const parsed = JSON.parse(line) as { command?: unknown[]; request_id?: number };
-    if (parsed.command === undefined) return;
-    this.commands.push(parsed.command);
-    const reply: Record<string, unknown> = { request_id: parsed.request_id, error: 'success' };
-    if (parsed.command[0] === 'get_property' && parsed.command[1] === 'track-list') {
-      reply['data'] = this.trackList;
-    } else if (parsed.command[0] === 'get_property' && parsed.command[1] === 'duration') {
-      reply['data'] = this.duration;
+  private commandName(command: unknown[]): string {
+    const first = command[0];
+    if (typeof first === 'object' && first !== null) {
+      return String((first as Record<string, unknown>)['name'] ?? '');
     }
-    socket.write(`${JSON.stringify(reply)}\n`);
+    return String(first);
   }
 
-  pushEvent(event: Record<string, unknown>): void {
+  private handleLine(line: string, socket: Socket): void {
+    const parsed = JSON.parse(line) as { command: unknown[]; request_id: number };
+    this.commands.push(parsed.command);
+    const name = this.commandName(parsed.command);
+    if (this.failCommands.has(name)) {
+      socket.write(`${JSON.stringify({ request_id: parsed.request_id, error: 'Falha no comando' })}\n`);
+      return;
+    }
+    if (name === 'get_property') {
+      const property = String(parsed.command[1]);
+      const data =
+        property === 'track-list'
+          ? this.tracks
+          : property === 'duration'
+            ? this.duration
+            : property === 'seekable'
+              ? this.seekable
+              : null;
+      socket.write(`${JSON.stringify({ request_id: parsed.request_id, error: 'success', data })}\n`);
+      return;
+    }
+    socket.write(`${JSON.stringify({ request_id: parsed.request_id, error: 'success' })}\n`);
+  }
+
+  pushEvent(event: IpcEvent): void {
     const payload = `${JSON.stringify(event)}\n`;
-    for (const socket of this.sockets) socket.write(payload);
+    for (const socket of this.sockets) {
+      socket.write(payload);
+    }
   }
 
   async close(): Promise<void> {
+    await this.started;
     for (const socket of this.sockets) socket.destroy();
     this.sockets.clear();
     await new Promise<void>((resolve) => this.server.close(() => resolve()));
   }
 }
 
-interface FakeProcessControl {
-  proc: SpawnedProcess;
+interface FakeControl extends SpawnedProcess {
+  killed: boolean;
+  emitClose(code?: number | null): void;
   emitError(error: Error): void;
-  emitClose(): void;
-  readonly killed: boolean;
+  emitStdout(chunk: string): void;
 }
 
-function makeFakeProcess(): FakeProcessControl {
-  const closeListeners: CloseListener[] = [];
-  const errorListeners: ((error: Error) => void)[] = [];
-  let killed = false;
-  const proc: SpawnedProcess = {
-    stdout: null,
-    kill: () => {
-      if (killed) return;
-      killed = true;
-      queueMicrotask(() => {
-        for (const cb of closeListeners) cb(null, 'SIGTERM');
-      });
-    },
-    on: (event, listener) => {
-      if (event === 'close') closeListeners.push(listener as CloseListener);
-      else errorListeners.push(listener as (error: Error) => void);
-    },
-  };
-  return {
-    proc,
-    emitError: (error) => {
-      for (const cb of errorListeners) cb(error);
-    },
-    emitClose: () => {
-      for (const cb of closeListeners) cb(null, null);
-    },
-    get killed() {
-      return killed;
-    },
-  };
-}
-
-function versionProcess(): SpawnedProcess {
-  const closeListeners: CloseListener[] = [];
-  const stdout = Readable.from(['mpv 0.39.0\n']);
-  stdout.on('end', () => {
-    for (const cb of closeListeners) cb(0, null);
-  });
-  return {
+function makeFakeProcess(): FakeControl {
+  const emitter = new EventEmitter();
+  const stdout = new EventEmitter();
+  const control = {
     stdout,
-    kill: () => undefined,
-    on: (event: 'error' | 'close', listener: ((error: Error) => void) | CloseListener) => {
-      if (event === 'close') {
-        closeListeners.push(listener as CloseListener);
-      }
+    killed: false,
+    kill() {
+      control.killed = true;
+      queueMicrotask(() => control.emitClose());
+      return true;
+    },
+    on(event: 'error' | 'close', listener: (...args: unknown[]) => void) {
+      emitter.on(event, listener);
+    },
+    emitClose(code: number | null = 0) {
+      emitter.emit('close', code, null);
+    },
+    emitError(error: Error) {
+      emitter.emit('error', error);
+    },
+    emitStdout(chunk: string) {
+      stdout.emit('data', Buffer.from(chunk));
     },
   };
+  return control as unknown as FakeControl;
 }
 
-class FakeViewportHost implements ViewportHost {
-  readonly hwnd = 4242;
-  readonly bounds: PlayerViewportBounds[] = [];
-  destroyed = false;
-
-  ensure(): number {
-    return this.hwnd;
-  }
-  setBounds(bounds: PlayerViewportBounds): void {
-    this.bounds.push({ ...bounds });
-  }
-  destroy(): void {
-    this.destroyed = true;
-  }
-}
-
-interface SpawnCall {
-  command: string;
-  args: string[];
-  options: SpawnOptions;
+interface HarnessOptions {
+  withBinary?: boolean;
+  resourcesDirs?: string[];
+  connectPipe?: (pipeName: string) => IpcClient;
+  /** Saída do probe `--version`; null simula binário inválido. */
+  probeStdout?: string | null;
 }
 
 interface Harness {
   engine: IPlayerEngine;
   store: Store;
-  viewport: FakeViewportHost;
-  spawnCalls: SpawnCall[];
+  viewport: {
+    ensured: number;
+    destroyed: boolean;
+    bounds: PlayerViewportBounds | null;
+    ensure(): number;
+    setBounds(bounds: PlayerViewportBounds): void;
+    destroy(): void;
+  };
+  playerProcesses: { args: string[]; control: FakeControl }[];
+  probeProcesses: FakeControl[];
   servers: FakeMpvServer[];
-  processes: FakeProcessControl[];
-  lastServer(): FakeMpvServer;
-  lastProcess(): FakeProcessControl;
-  cleanup(): Promise<void>;
+  dir: string;
 }
 
-let harnessSeq = 0;
-const activeHarnesses: Harness[] = [];
-
-function makeHarness(options?: { withBinary?: boolean }): Harness {
-  harnessSeq += 1;
-  const dir = mkdtempSync(path.join(tmpdir(), `iptv-engine-${process.pid}-${harnessSeq}-`));
-  const resourcesDir = mkdtempSync(path.join(tmpdir(), `iptv-resources-${process.pid}-${harnessSeq}-`));
-  if (options?.withBinary !== false) {
-    mkdirSync(path.join(resourcesDir, 'bin', 'mpv'), { recursive: true });
-    writeFileSync(path.join(resourcesDir, 'bin', 'mpv', 'mpv.exe'), 'fake-mpv');
-  }
+async function makeHarness(options: HarnessOptions = {}): Promise<Harness> {
+  const dir = mkdtempSync(path.join(tmpdir(), 'iptv-engine-test-'));
   const store = new Store(dir);
-  const viewport = new FakeViewportHost();
-  const spawnCalls: SpawnCall[] = [];
+  const viewport = {
+    ensured: 0,
+    destroyed: false,
+    bounds: null as PlayerViewportBounds | null,
+    ensure() {
+      this.ensured += 1;
+      return 4242;
+    },
+    setBounds(bounds: PlayerViewportBounds) {
+      this.bounds = { ...bounds };
+    },
+    destroy() {
+      this.destroyed = true;
+    },
+  };
+  const playerProcesses: { args: string[]; control: FakeControl }[] = [];
+  const probeProcesses: FakeControl[] = [];
   const servers: FakeMpvServer[] = [];
-  const processes: FakeProcessControl[] = [];
-
-  const spawn = (command: string, args: readonly string[], opts: SpawnOptions): SpawnedProcess => {
-    spawnCalls.push({ command, args: [...args], options: { ...opts } });
-    if (args[0] === '--version') return versionProcess();
-    const pipeArg = args.find((arg) => arg.startsWith('--input-ipc-server='));
-    const pipeName = pipeArg === undefined ? `\\\\.\\pipe\\iptv-fake-${harnessSeq}` : pipeArg.slice('--input-ipc-server='.length);
+  harnessSeq += 1;
+  const pipeNamePrefix = `\\\\.\\pipe\\iptv-engine-test-${process.pid}-${harnessSeq}`;
+  const probeStdout = options.probeStdout === undefined ? 'mpv 0.38.0\n' : options.probeStdout;
+  const spawn = ((binaryPath: string, args: readonly string[], _opts: { shell?: boolean; windowsHide?: boolean; stdio?: string }) => {
+    if (args.includes('--version')) {
+      const control = makeFakeProcess();
+      probeProcesses.push(control);
+      queueMicrotask(() => {
+        if (probeStdout !== null) control.emitStdout(probeStdout);
+        control.emitClose();
+      });
+      return control;
+    }
+    const pipeName =
+      args.find((arg) => arg.startsWith('--input-ipc-server='))?.slice('--input-ipc-server='.length) ?? '';
     const server = new FakeMpvServer(pipeName);
     servers.push(server);
     const control = makeFakeProcess();
-    processes.push(control);
-    return control.proc;
-  };
-
-  const connectPipe = (pipeName: string): IpcClient => {
-    const inner = new MpvIpcClient(pipeName);
-    return {
-      connect: async () => {
-        let lastError: unknown;
-        for (let attempt = 0; attempt < 25; attempt += 1) {
-          try {
-            await inner.connect();
-            return;
-          } catch (error) {
-            lastError = error;
-            await new Promise((resolve) => setTimeout(resolve, 20));
-          }
-        }
-        throw lastError;
-      },
-      send: (command) => inner.send(command),
-      onEvent: (listener: (event: IpcEvent) => void) => inner.onEvent(listener),
-      close: () => inner.close(),
-      get connected() {
-        return inner.connected;
-      },
-    };
-  };
-
+    playerProcesses.push({ args: [...args], control });
+    return control;
+  }) as SpawnFn;
   const engine = new MpvPlayerEngine({
     store,
-    resourcesDirs: [resourcesDir],
+    resourcesDirs: options.resourcesDirs ?? [],
     viewport,
     env: { PATH: '' },
     spawn,
-    connectPipe,
+    pipeNamePrefix,
+    ...(options.connectPipe !== undefined ? { connectPipe: options.connectPipe } : {}),
   });
-
-  const harness: Harness = {
-    engine,
-    store,
-    viewport,
-    spawnCalls,
-    servers,
-    processes,
-    lastServer: () => servers[servers.length - 1]!,
-    lastProcess: () => processes[processes.length - 1]!,
-    cleanup: async () => {
-      for (const server of servers) await server.close();
-      rmSync(dir, { recursive: true, force: true });
-      rmSync(resourcesDir, { recursive: true, force: true });
-    },
-  };
-  activeHarnesses.push(harness);
+  if (options.withBinary !== false) {
+    const configured = path.join(dir, 'mpv.exe');
+    writeFileSync(configured, 'fake');
+    await engine.setBinaryPath(configured);
+  }
+  const harness: Harness = { engine, store, viewport, playerProcesses, probeProcesses, servers, dir };
+  openHarnesses.push(harness);
   return harness;
 }
 
-afterEach(async () => {
-  for (const harness of activeHarnesses.splice(0)) {
-    await harness.cleanup();
+async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
   }
-});
+  throw new Error('timeout aguardando condição de teste');
+}
 
-async function playAndLoad(h: Harness, url = 'https://stream.example/live.ts'): Promise<FakeMpvServer> {
-  await h.engine.play({ itemId: 'item-1', title: 'Canal Um', streamUrl: url });
-  const server = h.lastServer();
-  server.pushEvent({ event: 'file-loaded' });
-  await vi.waitFor(() => {
-    expect(h.engine.getState().status).toBe('playing');
-  });
+function lastServer(harness: Harness): FakeMpvServer {
+  const server = harness.servers[harness.servers.length - 1];
+  if (server === undefined) throw new Error('nenhum servidor mpv foi spawado');
   return server;
 }
 
-/** SpawnCalls do processo de reprodução (exclui o probe `--version`). */
-function playerSpawns(h: Harness): SpawnCall[] {
-  return h.spawnCalls.filter((call) => call.args[0] !== '--version');
+async function playAndLoad(
+  harness: Harness,
+  overrides?: Partial<Parameters<IPlayerEngine['play']>[0]>,
+): Promise<void> {
+  await harness.engine.play({
+    itemId: 'item-1',
+    title: 'Canal A',
+    streamUrl: 'https://stream.example/a.ts',
+    headers: { userAgent: 'IPTV/1.0', referrer: 'https://ref.example' },
+    startPositionSec: 30,
+    ...overrides,
+  });
+  lastServer(harness).pushEvent({ event: 'file-loaded' });
+  await waitFor(() => harness.engine.getState().status === 'playing');
 }
 
-describe('MpvPlayerEngine — descoberta do binário', () => {
-  it('encontra mpv.exe em resources/bin/mpv e reporta versão', async () => {
-    const h = makeHarness();
-    await vi.waitFor(() => {
-      expect(h.engine.getDiagnostics().version).toBe('mpv 0.39.0');
-    });
-    const state = h.engine.getState();
-    expect(state.status).toBe('idle');
-    expect(state.engineBinaryPath).toContain('mpv.exe');
-    expect(h.engine.getDiagnostics().available).toBe(true);
-    expect(h.engine.getDiagnostics().errorMessage).toBeNull();
-  });
+// harnesses ficam vivos entre asserções; fecha todos no fim de cada teste
+const openHarnesses: Harness[] = [];
 
-  it('sem binário: estado missing_binary, play rejeita', async () => {
-    const h = makeHarness({ withBinary: false });
-    expect(h.engine.getState().status).toBe('missing_binary');
-    const diagnostics = h.engine.getDiagnostics();
-    expect(diagnostics.available).toBe(false);
-    expect(diagnostics.errorMessage).toBe(MISSING_BINARY_MESSAGE);
-    await expect(
-      h.engine.play({ itemId: 'x', title: 'X', streamUrl: 'https://a.b/c.ts' }),
-    ).rejects.toThrow(MISSING_BINARY_MESSAGE);
-  });
-
-  it('setBinaryPath persiste settings e volta para idle', async () => {
-    const h = makeHarness({ withBinary: false });
-    const configured = path.join(tmpdir(), `iptv-configured-${process.pid}.exe`);
-    writeFileSync(configured, 'fake');
-    try {
-      const diagnostics = await h.engine.setBinaryPath(configured);
-      expect(diagnostics.available).toBe(true);
-      expect(diagnostics.binaryPath).toBe(configured);
-      expect(h.engine.getState().status).toBe('idle');
-      expect(h.store.loadSettings().mpvBinaryPath).toBe(configured);
-    } finally {
-      rmSync(configured, { force: true });
+afterEach(async () => {
+  for (const harness of openHarnesses.splice(0)) {
+    for (const server of harness.servers) {
+      await server.close();
     }
-  });
+    rmSync(harness.dir, { recursive: true, force: true });
+  }
 });
 
-describe('MpvPlayerEngine — play e spawn seguro', () => {
-  it('spawna mpv com shell:false, --wid, named pipe e flags do ADR', async () => {
-    const h = makeHarness();
-    await h.engine.play({
+describe('MpvPlayerEngine', () => {
+  it('estado inicial: missing_binary quando não há binário', async () => {
+    const harness = await makeHarness({ withBinary: false });
+    expect(harness.engine.getState().status).toBe('missing_binary');
+    expect(harness.engine.getState().errorMessage).toBe(MISSING_BINARY_MESSAGE);
+    expect(harness.engine.getDiagnostics()).toEqual({
+      available: false,
+      status: 'missing_binary',
+      source: 'none',
+      configuredPath: null,
+      binaryPath: null,
+      version: null,
+      errorMessage: MISSING_BINARY_MESSAGE,
+    });
+  });
+
+  it('descobre binário configurado: status ready, source configured e configuredPath', async () => {
+    const harness = await makeHarness();
+    await waitFor(() => harness.engine.getDiagnostics().version === 'mpv 0.38.0');
+    const diagnostics = harness.engine.getDiagnostics();
+    expect(diagnostics.available).toBe(true);
+    expect(diagnostics.status).toBe('ready');
+    expect(diagnostics.source).toBe('configured');
+    expect(diagnostics.binaryPath?.endsWith('mpv.exe')).toBe(true);
+    expect(diagnostics.configuredPath?.endsWith('mpv.exe')).toBe(true);
+    expect(harness.engine.getState().status).toBe('idle');
+    expect(harness.probeProcesses).toHaveLength(1);
+  });
+
+  it('probe de versão falho marca invalid_binary', async () => {
+    const harness = await makeHarness({ probeStdout: null });
+    await waitFor(() => harness.engine.getDiagnostics().status === 'invalid_binary');
+    const diagnostics = harness.engine.getDiagnostics();
+    expect(diagnostics.status).toBe('invalid_binary');
+    expect(diagnostics.errorMessage).toBe(INVALID_BINARY_MESSAGE);
+    expect(diagnostics.version).toBeNull();
+  });
+
+  it('encontra mpv.exe em resources/bin/mpv (bundled) e reporta versão', async () => {
+    const resources = mkdtempSync(path.join(tmpdir(), 'iptv-engine-res-'));
+    const binDir = path.join(resources, 'bin', 'mpv');
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(path.join(binDir, 'mpv.exe'), 'fake');
+    const harness = await makeHarness({ withBinary: false, resourcesDirs: [resources] });
+    await waitFor(() => harness.engine.getDiagnostics().version === 'mpv 0.38.0');
+    const diagnostics = harness.engine.getDiagnostics();
+    expect(diagnostics.binaryPath).toBe(path.join(binDir, 'mpv.exe'));
+    expect(diagnostics.source).toBe('bundled');
+    expect(diagnostics.status).toBe('ready');
+    expect(diagnostics.configuredPath).toBeNull();
+    rmSync(resources, { recursive: true, force: true });
+  });
+
+  it('setBinaryPath(null) limpa override e re-descobre para bundled', async () => {
+    const resources = mkdtempSync(path.join(tmpdir(), 'iptv-engine-res-'));
+    const binDir = path.join(resources, 'bin', 'mpv');
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(path.join(binDir, 'mpv.exe'), 'fake');
+    const harness = await makeHarness({ resourcesDirs: [resources] });
+    await waitFor(() => harness.engine.getDiagnostics().source === 'configured');
+    const diagnostics = await harness.engine.setBinaryPath(null);
+    expect(diagnostics.configuredPath).toBeNull();
+    expect(diagnostics.source).toBe('bundled');
+    expect(diagnostics.binaryPath).toBe(path.join(binDir, 'mpv.exe'));
+    expect(harness.store.loadSettings().mpvBinaryPath).toBeNull();
+    rmSync(resources, { recursive: true, force: true });
+  });
+
+  it('setBinaryPath valida: exige absoluto .exe e rejeita UNC', async () => {
+    const harness = await makeHarness();
+    await expect(harness.engine.setBinaryPath('relativo/mpv.exe')).rejects.toThrow(/absoluto/);
+    await expect(harness.engine.setBinaryPath('C:\\tools\\mpv')).rejects.toThrow(/\.exe/);
+    await expect(harness.engine.setBinaryPath('\\\\srv\\share\\mpv.exe')).rejects.toThrow(/UNC/);
+  });
+
+  it('spawna mpv com shell:false, wid, pipe único, flags de endurecimento e loadfile nomeado', async () => {
+    const harness = await makeHarness();
+    await harness.engine.play({
       itemId: 'item-1',
-      title: 'Canal Um',
-      streamUrl: 'https://stream.example/live.ts',
+      title: 'Canal A',
+      streamUrl: 'https://stream.example/a.ts',
       headers: { userAgent: 'IPTV/1.0', referrer: 'https://ref.example' },
       startPositionSec: 30,
     });
-    expect(playerSpawns(h)).toHaveLength(1);
-    const call = playerSpawns(h)[0]!;
-    expect(call.options.shell).toBe(false);
-    expect(call.command).toContain('mpv.exe');
-    expect(call.args).toContain(`--wid=${h.viewport.hwnd}`);
-    expect(call.args.some((arg) => arg.startsWith('--input-ipc-server=\\\\.\\pipe\\iptv-player-mpv-'))).toBe(true);
-    expect(call.args).toContain('--hwdec=auto-safe');
-    expect(call.args).toContain('--osc=no');
-    expect(call.args).toContain('--idle=yes');
-    expect(call.args).toContain('--http-header-fields=User-Agent: IPTV/1.0,Referer: https://ref.example');
-    const server = h.lastServer();
-    expect(server.commands).toContainEqual(['loadfile', 'https://stream.example/live.ts', 'replace', { start: 30 }]);
+    expect(harness.playerProcesses).toHaveLength(1);
+    const { args, control } = harness.playerProcesses[0]!;
+    expect(control.killed).toBe(false);
+    expect(args).toContain('--wid=4242');
+    expect(args).toContain('--hwdec=auto-safe');
+    expect(args).toContain('--osc=no');
+    expect(args).toContain('--idle=yes');
+    expect(args).toContain('--force-window=yes');
+    // endurecimento (nitpick 5) e volume inicial coerente com o estado (nitpick 4):
+    expect(args).toContain('--no-config');
+    expect(args).toContain('--load-scripts=no');
+    expect(args).toContain('--ytdl=no');
+    expect(args).toContain('--input-default-bindings=no');
+    expect(args).toContain('--input-vo-keyboard=no');
+    expect(args).toContain('--terminal=no');
+    expect(args).toContain('--volume=80');
+    expect(args).toContain('--mute=no');
+    // opções inválidas antigas removidas (B1):
+    expect(args).not.toContain('--no-console');
+    expect(args).not.toContain('--no-video-title-show');
+    // headers viram flags dedicadas (nitpick 6):
+    expect(args).toContain('--user-agent=IPTV/1.0');
+    expect(args).toContain('--referrer=https://ref.example');
+    expect(args.some((arg) => arg.startsWith('--http-header-fields'))).toBe(false);
+    const pipeArg = args.find((arg) => arg.startsWith('--input-ipc-server='));
+    expect(pipeArg?.startsWith('--input-ipc-server=\\\\.\\pipe\\iptv-engine-test-')).toBe(true);
+    // pipeNamePrefix do harness garante unicidade por teste (.hermes.md §4):
+    expect(pipeArg).toContain(String(process.pid));
+    // loadfile com argumentos nomeados (B3):
+    expect(lastServer(harness).commands).toContainEqual([
+      { name: 'loadfile', url: 'https://stream.example/a.ts', flags: 'replace', options: { start: 30 } },
+    ]);
+    expect(harness.viewport.ensured).toBe(1);
   });
 
-  it('estado vai para loading e depois playing com file-loaded', async () => {
-    const h = makeHarness();
-    await h.engine.play({ itemId: 'item-1', title: 'Canal Um', streamUrl: 'https://a.b/c.ts' });
-    expect(h.engine.getState().status).toBe('loading');
-    expect(h.engine.getState().currentItemId).toBe('item-1');
-    h.lastServer().pushEvent({ event: 'file-loaded' });
-    await vi.waitFor(() => {
-      expect(h.engine.getState().status).toBe('playing');
+  it('registra observe_property para todas as propriedades observadas (B2)', async () => {
+    const harness = await makeHarness();
+    await playAndLoad(harness);
+    const observed = lastServer(harness)
+      .commands.map((command) => command[0])
+      .filter(
+        (entry): entry is Record<string, unknown> =>
+          typeof entry === 'object' &&
+          entry !== null &&
+          (entry as Record<string, unknown>)['name'] === 'observe_property',
+      )
+      .map((entry) => entry['property']);
+    expect(observed).toEqual([
+      'time-pos',
+      'duration',
+      'pause',
+      'volume',
+      'mute',
+      'idle-active',
+      'paused-for-cache',
+      'seekable',
+    ]);
+  });
+
+  it('play resolve em loading; file-loaded vira playing; pause propaga', async () => {
+    const harness = await makeHarness();
+    await harness.engine.play({
+      itemId: 'item-1',
+      title: 'Canal A',
+      streamUrl: 'https://stream.example/a.ts',
     });
+    expect(harness.engine.getState().status).toBe('loading');
+    const server = lastServer(harness);
+    server.pushEvent({ event: 'file-loaded' });
+    await waitFor(() => harness.engine.getState().status === 'playing');
+    server.pushEvent({ event: 'property-change', name: 'time-pos', data: 12.7 });
+    await waitFor(() => harness.engine.getState().positionSec === 12.7);
+    server.pushEvent({ event: 'property-change', name: 'pause', data: true });
+    await waitFor(() => harness.engine.getState().status === 'paused');
+    await harness.engine.resume();
+    expect(harness.engine.getState().status).toBe('playing');
   });
 
-  it('rejeita URLs iniciadas por "-" e esquemas fora da allowlist', async () => {
-    const h = makeHarness();
-    await expect(h.engine.play({ itemId: 'x', title: 'X', streamUrl: '-noconfig' })).rejects.toThrow(
-      /iniciar com "-"$/,
-    );
-    await expect(h.engine.play({ itemId: 'x', title: 'X', streamUrl: 'ftp://a.b/c' })).rejects.toThrow(
-      /Esquema de stream não permitido/,
-    );
-    expect(playerSpawns(h)).toHaveLength(0);
+  it('end-file reason=eof marca ended e grava histórico', async () => {
+    const harness = await makeHarness();
+    await playAndLoad(harness);
+    const server = lastServer(harness);
+    server.pushEvent({ event: 'property-change', name: 'time-pos', data: 42.9 });
+    await waitFor(() => harness.engine.getState().positionSec === 42.9);
+    server.pushEvent({ event: 'end-file', reason: 'eof' });
+    await waitFor(() => harness.engine.getState().status === 'ended');
+    expect(harness.store.loadHistory()['item-1']?.lastPositionSec).toBe(42);
   });
 
-  it('headers diferentes reiniciam o processo mpv', async () => {
-    const h = makeHarness();
-    await playAndLoad(h);
-    const firstServer = h.lastServer();
-    const firstProcess = h.lastProcess();
-    await h.engine.play({
-      itemId: 'item-2',
-      title: 'Dois',
-      streamUrl: 'https://a.b/d.ts',
-      headers: { userAgent: 'Outro/2.0' },
+  it('end-file reason=error marca error com mensagem (B3)', async () => {
+    const harness = await makeHarness();
+    await harness.engine.play({ itemId: 'item-1', title: 'X', streamUrl: 'https://a.b/404.ts' });
+    lastServer(harness).pushEvent({ event: 'end-file', reason: 'error' });
+    await waitFor(() => harness.engine.getState().status === 'error');
+    expect(harness.engine.getState().errorMessage).toBe('Erro ao reproduzir a mídia');
+  });
+
+  it('resolve streamUrl/headers/category pelo itemId no catálogo (B8)', async () => {
+    const harness = await makeHarness();
+    harness.store.replaceItemsForSource('src-1', [
+      {
+        id: 'item-1',
+        sourceId: 'src-1',
+        title: 'Filme do catálogo',
+        streamUrl: 'https://catalog.example/a.ts',
+        category: 'movie',
+        groupTitle: 'Filmes',
+        isFavorite: false,
+        headers: { userAgent: 'Catalog/1.0' },
+      },
+    ]);
+    await harness.engine.play({
+      itemId: 'item-1',
+      title: 'Filme do catálogo',
+      streamUrl: 'https://evil.example/b.ts',
+      headers: { userAgent: 'Renderer/9.9' },
     });
-    expect(playerSpawns(h)).toHaveLength(2);
-    expect(playerSpawns(h)[1]!.args).toContain('--http-header-fields=User-Agent: Outro/2.0');
-    expect(firstProcess.killed).toBe(true);
-    expect(firstServer.commands).toContainEqual(['quit']);
-    const secondServer = h.lastServer();
-    expect(secondServer.commands).toContainEqual(['loadfile', 'https://a.b/d.ts', 'replace']);
-  });
-});
-
-describe('MpvPlayerEngine — controles', () => {
-  it('pause e resume enviam set_property e alternam estado', async () => {
-    const h = makeHarness();
-    const server = await playAndLoad(h);
-    await h.engine.pause();
-    expect(server.commands).toContainEqual(['set_property', 'pause', true]);
-    expect(h.engine.getState().status).toBe('paused');
-    await h.engine.resume();
-    expect(server.commands).toContainEqual(['set_property', 'pause', false]);
-    expect(h.engine.getState().status).toBe('playing');
+    expect(lastServer(harness).commands).toContainEqual([
+      { name: 'loadfile', url: 'https://catalog.example/a.ts', flags: 'replace' },
+    ]);
+    const { args } = harness.playerProcesses[0]!;
+    expect(args).toContain('--user-agent=Catalog/1.0');
+    expect(args).not.toContain('--user-agent=Renderer/9.9');
+    // category do catálogo → não live → seekable true
+    expect(harness.engine.getState().seekable).toBe(true);
   });
 
-  it('seek valida posição e envia comando absolute', async () => {
-    const h = makeHarness();
-    const server = await playAndLoad(h);
-    await expect(h.engine.seek(-1)).rejects.toThrow('Posição de seek inválida');
-    await expect(h.engine.seek(Number.NaN)).rejects.toThrow('Posição de seek inválida');
-    await h.engine.seek(90);
-    expect(server.commands).toContainEqual(['seek', 90, 'absolute']);
-    expect(h.engine.getState().positionSec).toBe(90);
-  });
-
-  it('volume é clampado em 0..100 e mute é enviado', async () => {
-    const h = makeHarness();
-    const server = await playAndLoad(h);
-    await h.engine.setVolume(150);
-    expect(h.engine.getState().volume).toBe(100);
-    expect(server.commands).toContainEqual(['set_property', 'volume', 100]);
-    await h.engine.setVolume(-5);
-    expect(h.engine.getState().volume).toBe(0);
-    await h.engine.setMuted(true);
-    expect(h.engine.getState().muted).toBe(true);
-    expect(server.commands).toContainEqual(['set_property', 'mute', true]);
-    await expect(h.engine.setVolume(Number.NaN)).rejects.toThrow('Volume inválido');
-  });
-
-  it('selectTrack marca apenas o tipo solicitado e preserva o outro', async () => {
-    const h = makeHarness();
-    const server = await playAndLoad(h);
-    server.trackList = [
-      { id: 1, type: 'audio', title: 'Pt-BR', selected: true },
-      { id: 2, type: 'sub', title: 'Legendas', selected: true },
+  it('seleção de faixas via aid/sid; null desliga com no (B6)', async () => {
+    const harness = await makeHarness();
+    await playAndLoad(harness);
+    const server = lastServer(harness);
+    server.tracks = [
+      { id: 1, type: 'audio', title: 'Português', lang: 'por', selected: true, default: true },
+      { id: 2, type: 'audio', title: 'Inglês', lang: 'eng' },
+      { id: 3, type: 'sub', title: 'Legendas', lang: 'por', forced: true },
     ];
     server.pushEvent({ event: 'file-loaded' });
-    await vi.waitFor(() => {
-      expect(h.engine.getState().tracks).toHaveLength(2);
+    await waitFor(() => harness.engine.getState().tracks.length === 3);
+    const state = harness.engine.getState();
+    expect(state.tracks[0]).toMatchObject({ selected: true, isDefault: true });
+    expect(state.tracks[2]).toMatchObject({ forced: true });
+    await harness.engine.selectTrack('audio', 2);
+    expect(server.commands).toContainEqual(['set_property', 'aid', 2]);
+    expect(harness.engine.getState().tracks.map((track) => track.selected)).toEqual([false, true, false]);
+    await harness.engine.selectTrack('audio', null);
+    expect(server.commands).toContainEqual(['set_property', 'aid', 'no']);
+    expect(harness.engine.getState().tracks.map((track) => track.selected)).toEqual([false, false, false]);
+  });
+
+  it('volume clamp 0..100; mute', async () => {
+    const harness = await makeHarness();
+    await playAndLoad(harness);
+    const server = lastServer(harness);
+    await harness.engine.setVolume(140);
+    expect(server.commands).toContainEqual(['set_property', 'volume', 100]);
+    expect(harness.engine.getState().volume).toBe(100);
+    await harness.engine.setVolume(-5);
+    expect(server.commands).toContainEqual(['set_property', 'volume', 0]);
+    expect(harness.engine.getState().volume).toBe(0);
+    await harness.engine.setMuted(true);
+    expect(server.commands).toContainEqual(['set_property', 'mute', true]);
+    expect(harness.engine.getState().muted).toBe(true);
+  });
+
+  it('seek absolute e relative; no-op quando !seekable', async () => {
+    const harness = await makeHarness();
+    // filme → seekable true
+    await playAndLoad(harness, { category: 'movie' });
+    const server = lastServer(harness);
+    await harness.engine.seek(120);
+    expect(server.commands).toContainEqual(['seek', 120, 'absolute']);
+    expect(harness.engine.getState().positionSec).toBe(120);
+    await harness.engine.seek(30, 'relative');
+    expect(server.commands).toContainEqual(['seek', 30, 'relative']);
+    expect(harness.engine.getState().positionSec).toBe(150);
+    // live → seekable false → no-op seguro
+    const live = await makeHarness();
+    await live.engine.play({
+      itemId: 'live-1',
+      title: 'Ao vivo',
+      streamUrl: 'https://a.b/l.ts',
+      category: 'live',
     });
-    await h.engine.selectTrack('audio', null);
-    expect(server.commands).toContainEqual(['set_property', 'aid', -1]);
-    const tracks = h.engine.getState().tracks;
-    expect(tracks.find((track) => track.type === 'audio')?.selected).toBe(false);
-    expect(tracks.find((track) => track.type === 'sub')?.selected).toBe(true);
-    await h.engine.selectTrack('sub', 2);
-    expect(server.commands).toContainEqual(['set_property', 'sid', 2]);
-    expect(h.engine.getState().tracks.find((track) => track.type === 'sub')?.selected).toBe(true);
+    lastServer(live).seekable = false;
+    lastServer(live).pushEvent({ event: 'file-loaded' });
+    await waitFor(() => live.engine.getState().status === 'playing');
+    expect(live.engine.getState().seekable).toBe(false);
+    const liveServer = lastServer(live);
+    await live.engine.seek(60);
+    expect(liveServer.commands.some((command) => commandName(command) === 'seek')).toBe(false);
+    expect(live.engine.getState().positionSec).toBe(0);
   });
 
-  it('setViewport valida e repassa para a viewport host', async () => {
-    const h = makeHarness();
-    const bounds: PlayerViewportBounds = { x: 10, y: 20, width: 640, height: 360, visible: true };
-    await h.engine.setViewport(bounds);
-    expect(h.viewport.bounds).toEqual([bounds]);
+  it('connect que falha mata o filho e coloca estado em error (B4)', async () => {
+    const failingClient: IpcClient = {
+      connect: () => Promise.reject(new Error('ENOENT: pipe indisponível')),
+      send: () => Promise.reject(new Error('Pipe não conectado')),
+      onEvent: () => undefined,
+      close: () => undefined,
+      connected: false,
+    };
+    const harness = await makeHarness({ connectPipe: () => failingClient });
     await expect(
-      h.engine.setViewport({ x: 0, y: 0, width: -5, height: 100, visible: true }),
-    ).rejects.toThrow('Viewport inválido');
-    await expect(
-      h.engine.setViewport({ x: 0, y: 0, width: 100, height: 100, visible: false }),
-    ).resolves.toBeUndefined();
-    expect(h.viewport.bounds).toHaveLength(2);
+      harness.engine.play({ itemId: 'item-1', title: 'X', streamUrl: 'https://a.b/a.ts' }),
+    ).rejects.toThrow(/ENOENT/);
+    expect(harness.engine.getState().status).toBe('error');
+    expect(harness.engine.getState().errorMessage).toContain('Falha ao conectar ao pipe do mpv');
+    expect(harness.playerProcesses).toHaveLength(1);
+    expect(harness.playerProcesses[0]!.control.killed).toBe(true);
   });
-});
 
-describe('MpvPlayerEngine — eventos e histórico', () => {
-  it('eventos de propriedade atualizam estado (pause, duration, volume, mute, time-pos)', async () => {
-    const h = makeHarness();
-    const server = await playAndLoad(h);
+  it('play concorrente com os mesmos headers spawna um único processo (B5)', async () => {
+    const harness = await makeHarness();
+    await Promise.all([
+      harness.engine.play({ itemId: 'a', title: 'A', streamUrl: 'https://a.b/a.ts' }),
+      harness.engine.play({ itemId: 'b', title: 'B', streamUrl: 'https://a.b/b.ts' }),
+    ]);
+    expect(harness.playerProcesses).toHaveLength(1);
+  });
+
+  it('close atrasado do processo antigo não derruba o processo novo (B5)', async () => {
+    const harness = await makeHarness();
+    await harness.engine.play({
+      itemId: 'a',
+      title: 'A',
+      streamUrl: 'https://a.b/a.ts',
+      headers: { userAgent: 'A' },
+    });
+    const first = harness.playerProcesses[0]!;
+    await harness.engine.play({
+      itemId: 'b',
+      title: 'B',
+      streamUrl: 'https://a.b/b.ts',
+      headers: { userAgent: 'B' },
+    });
+    const second = harness.playerProcesses[1]!;
+    expect(harness.playerProcesses).toHaveLength(2);
+    // close atrasado do mpv antigo chega depois de o novo estar registrado:
+    first.control.emitClose();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(harness.engine.getState().status).toBe('loading');
+    expect(harness.engine.getState().errorMessage).toBeNull();
+    // o novo processo segue vivo e carrega:
+    lastServer(harness).pushEvent({ event: 'file-loaded' });
+    await waitFor(() => harness.engine.getState().status === 'playing');
+    expect(second.control.killed).toBe(false);
+  });
+
+  it('reply de erro do mpv rejeita o play', async () => {
+    // atrasa o connect para dar tempo de marcar loadfile como falho antes do envio
+    const harness = await makeHarness({
+      connectPipe: (pipeName) => {
+        const client = new MpvIpcClient(pipeName);
+        const originalConnect = client.connect.bind(client);
+        client.connect = () =>
+          new Promise<void>((resolve) => {
+            setTimeout(() => {
+              void originalConnect().then(resolve);
+            }, 30);
+          });
+        return client;
+      },
+    });
+    const playPromise = harness.engine
+      .play({ itemId: 'a', title: 'A', streamUrl: 'https://a.b/a.ts' })
+      .catch((error: unknown) => error);
+    await waitFor(() => harness.servers.length === 1);
+    lastServer(harness).failCommands.add('loadfile');
+    const error = await playPromise;
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/Falha no comando/);
+  });
+
+  it('dispose durante spawn não deixa processo órfão', async () => {
+    // client cujo connect só resolve após 30ms: o dispose chega durante o spawn
+    const slowClient = (): IpcClient => ({
+      connect: () =>
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, 30);
+        }),
+      send: () => Promise.resolve({ error: 'success' }),
+      onEvent: () => undefined,
+      close: () => undefined,
+      connected: true,
+    });
+    const harness = await makeHarness({ connectPipe: slowClient });
+    const playPromise = harness.engine
+      .play({ itemId: 'a', title: 'A', streamUrl: 'https://a.b/a.ts' })
+      .catch((error: unknown) => error);
+    const disposePromise = harness.engine.dispose();
+    await playPromise;
+    await disposePromise;
+    expect(harness.playerProcesses).toHaveLength(1);
+    expect(harness.playerProcesses[0]!.control.killed).toBe(true);
+    expect(harness.engine.getState().status).toBe('idle');
+  });
+
+  it('stop volta a idle zerando item, posição, duração, trilhas e erro (B9)', async () => {
+    const harness = await makeHarness();
+    await playAndLoad(harness);
+    const server = lastServer(harness);
+    server.tracks = [{ id: 1, type: 'audio', selected: true }];
+    server.pushEvent({ event: 'file-loaded' });
+    await waitFor(() => harness.engine.getState().tracks.length === 1);
     server.pushEvent({ event: 'property-change', name: 'duration', data: 300 });
-    server.pushEvent({ event: 'property-change', name: 'volume', data: 42 });
-    server.pushEvent({ event: 'property-change', name: 'mute', data: true });
-    server.pushEvent({ event: 'property-change', name: 'time-pos', data: 12.7 });
-    server.pushEvent({ event: 'property-change', name: 'pause', data: true });
-    await vi.waitFor(() => {
-      const state = h.engine.getState();
-      expect(state.durationSec).toBe(300);
-      expect(state.volume).toBe(42);
-      expect(state.muted).toBe(true);
-      expect(state.positionSec).toBe(12.7);
-      expect(state.status).toBe('paused');
-    });
-  });
-
-  it('stop grava histórico com a posição atual e volta para idle', async () => {
-    const h = makeHarness();
-    const server = await playAndLoad(h);
-    server.pushEvent({ event: 'property-change', name: 'time-pos', data: 65.4 });
-    await vi.waitFor(() => {
-      expect(h.engine.getState().positionSec).toBe(65.4);
-    });
-    await h.engine.stop();
-    expect(server.commands).toContainEqual(['stop']);
-    const history = h.store.loadHistory();
-    expect(history['item-1']?.lastPositionSec).toBe(65);
-    expect(history['item-1']?.lastWatchedAt).toBeTruthy();
-    const state = h.engine.getState();
+    await waitFor(() => harness.engine.getState().durationSec === 300);
+    await harness.engine.stop();
+    const state = harness.engine.getState();
     expect(state.status).toBe('idle');
     expect(state.currentItemId).toBeNull();
+    expect(state.currentTitle).toBeNull();
     expect(state.positionSec).toBe(0);
+    expect(state.durationSec).toBeNull();
+    expect(state.tracks).toEqual([]);
+    expect(state.errorMessage).toBeNull();
+    expect(server.commands).toContainEqual(['stop']);
   });
 
-  it('evento end marca ended e grava histórico', async () => {
-    const h = makeHarness();
-    const server = await playAndLoad(h);
-    server.pushEvent({ event: 'end' });
-    await vi.waitFor(() => {
-      expect(h.engine.getState().status).toBe('ended');
-    });
-    expect(h.store.loadHistory()['item-1']).toBeDefined();
+  it('troca de item sem stop grava o histórico do item anterior (nitpick 3)', async () => {
+    const harness = await makeHarness();
+    await playAndLoad(harness, { itemId: 'item-1' });
+    const server = lastServer(harness);
+    server.pushEvent({ event: 'property-change', name: 'time-pos', data: 55.5 });
+    await waitFor(() => harness.engine.getState().positionSec === 55.5);
+    await harness.engine.play({ itemId: 'item-2', title: 'B', streamUrl: 'https://a.b/b.ts' });
+    expect(harness.store.loadHistory()['item-1']?.lastPositionSec).toBe(55);
+    expect(harness.engine.getState().currentItemId).toBe('item-2');
   });
 
-  it('encerramento inesperado do processo vira estado error', async () => {
-    const h = makeHarness();
-    await playAndLoad(h);
-    h.lastProcess().emitClose();
-    await vi.waitFor(() => {
-      expect(h.engine.getState().status).toBe('error');
-    });
-    expect(h.engine.getState().errorMessage).toBe('Processo mpv terminou inesperadamente');
+  it('setVolume/setMuted sem processo não mudam o estado (nitpick 10)', async () => {
+    const harness = await makeHarness();
+    await harness.engine.setVolume(50);
+    await harness.engine.setMuted(true);
+    const state = harness.engine.getState();
+    expect(state.volume).toBe(80);
+    expect(state.muted).toBe(false);
+  });
+
+  it('setViewport valida e repassa bounds; aceita em idle/missing_binary', async () => {
+    const harness = await makeHarness();
+    await harness.engine.setViewport({ x: 10, y: 20, width: 640, height: 360, visible: true });
+    expect(harness.viewport.bounds).toEqual({ x: 10, y: 20, width: 640, height: 360, visible: true });
+    await expect(
+      harness.engine.setViewport({ x: Number.NaN, y: 0, width: 10, height: 10, visible: true }),
+    ).rejects.toThrow(/Viewport inválido/);
+    await expect(
+      harness.engine.setViewport({ x: 0, y: 0, width: -5, height: 10, visible: true }),
+    ).rejects.toThrow(/Viewport inválido/);
+  });
+
+  it('revision é monotônico por emissão e getState não sobrescreve evento mais novo (B9)', async () => {
+    const harness = await makeHarness();
+    const seen: number[] = [];
+    harness.engine.onChange((state) => seen.push(state.revision ?? 0));
+    await playAndLoad(harness);
+    lastServer(harness).pushEvent({ event: 'property-change', name: 'volume', data: 42 });
+    await waitFor(() => harness.engine.getState().volume === 42);
+    expect(seen.length).toBeGreaterThan(1);
+    for (let index = 1; index < seen.length; index += 1) {
+      expect(seen[index]!).toBeGreaterThan(seen[index - 1]!);
+    }
+    // getState devolve revision >= do último evento entregue
+    expect(harness.engine.getState().revision).toBeGreaterThanOrEqual(seen[seen.length - 1]!);
   });
 
   it('dispose envia quit, mata o processo e destrói a viewport', async () => {
-    const h = makeHarness();
-    const server = await playAndLoad(h);
-    const control = h.lastProcess();
-    await h.engine.dispose();
+    const harness = await makeHarness();
+    await playAndLoad(harness);
+    const { control } = harness.playerProcesses[0]!;
+    const server = lastServer(harness);
+    await harness.engine.dispose();
     expect(server.commands).toContainEqual(['quit']);
     expect(control.killed).toBe(true);
-    expect(h.viewport.destroyed).toBe(true);
+    expect(harness.viewport.destroyed).toBe(true);
+    expect(harness.engine.getState().status).toBe('idle');
+  });
+
+  it('onChange entrega cópias defensivas do estado', async () => {
+    const harness = await makeHarness();
+    let last: PlayerState | null = null;
+    const unsubscribe = harness.engine.onChange((state) => {
+      last = state;
+    });
+    await playAndLoad(harness);
+    expect(last).not.toBeNull();
+    last!.tracks.push({ id: 99, type: 'audio', selected: false });
+    expect(harness.engine.getState().tracks).toHaveLength(0);
+    unsubscribe();
+    lastServer(harness).pushEvent({ event: 'property-change', name: 'volume', data: 11 });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(last!.volume).not.toBe(11);
   });
 });
 
-describe('MpvPlayerEngine — notificação de estado', () => {
-  it('onChange entrega cópias defensivas do estado', async () => {
-    const h = makeHarness();
-    const received: PlayerState[] = [];
-    const unsubscribe = h.engine.onChange((state) => received.push(state));
-    await playAndLoad(h);
-    expect(received.length).toBeGreaterThan(0);
-    const last = received[received.length - 1]!;
-    expect(last.status).toBe('playing');
-    last.tracks.push({ id: 99, type: 'audio', selected: false });
-    expect(h.engine.getState().tracks).toHaveLength(0);
-    unsubscribe();
-    const countAfter = received.length;
-    h.lastServer().pushEvent({ event: 'property-change', name: 'volume', data: 10 });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(received.length).toBe(countAfter);
-  });
-});
+function commandName(command: unknown[]): string {
+  const first = command[0];
+  if (typeof first === 'object' && first !== null) {
+    return String((first as Record<string, unknown>)['name'] ?? '');
+  }
+  return String(first);
+}

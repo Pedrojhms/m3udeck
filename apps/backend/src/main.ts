@@ -37,7 +37,9 @@ function createServices(): IpcDependencies {
   const player = new MpvPlayerEngine({
     store,
     resourcesDirs: resolveResourcesDirs(),
-    viewport: new ElectronViewportHost(),
+    // a viewport dedicada é janela filha da principal: bounds em DIPs relativos
+    // à área de conteúdo são convertidos pelo Main (ADR-001).
+    viewport: new ElectronViewportHost(() => mainWindow),
   });
   // Toda mutação do motor é emitida para as janelas abertas (canal PLAYER_STATE_CHANGED).
   player.onChange((state) => {
@@ -62,6 +64,10 @@ async function createWindow(services: IpcDependencies): Promise<BrowserWindow> {
       nodeIntegration: false,
       sandbox: true,
     },
+  });
+  mainWindow = win;
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null;
   });
 
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
@@ -91,6 +97,7 @@ async function createWindow(services: IpcDependencies): Promise<BrowserWindow> {
 }
 
 let currentServices: IpcDependencies | null = null;
+let mainWindow: BrowserWindow | null = null;
 
 void app.whenReady().then(async () => {
   // Serviços e handlers IPC registrados uma única vez (fora de createWindow),
@@ -113,10 +120,17 @@ app.on('window-all-closed', () => {
 });
 
 // Encerramento limpo do processo mpv filho (ADR-001 Segurança): nunca deixa
-// zumbis no Windows. `dispose` envia `quit` pelo IPC e mata o processo se necessário.
-app.on('before-quit', () => {
+// zumbis no Windows. `before-quit` é interceptado uma única vez: aguarda o
+// `dispose()` (envia `quit` pelo IPC e mata o processo) e então sai de fato.
+let quitting = false;
+app.on('before-quit', (event) => {
+  if (quitting) return;
   const player = currentServices?.player;
-  if (player !== undefined) {
-    void player.dispose();
-  }
+  if (player === undefined) return;
+  event.preventDefault();
+  quitting = true;
+  void player
+    .dispose()
+    .catch(() => undefined)
+    .finally(() => app.quit());
 });

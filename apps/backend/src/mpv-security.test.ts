@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildHttpHeaderFields, sanitizeHttpHeaders, sanitizeStreamUrl } from './mpv-security.js';
+import { buildHeaderArgs, sanitizeHttpHeaders, sanitizeStreamUrl } from './mpv-security.js';
 
 describe('sanitizeStreamUrl', () => {
   it('aceita URLs http e https', () => {
@@ -31,9 +31,12 @@ describe('sanitizeStreamUrl', () => {
     expect(() => sanitizeStreamUrl('streams/a.ts')).toThrow(/inválida/);
   });
 
-  it('aceita caminho local absoluto (importação explícita)', () => {
+  it('aceita caminho local absoluto de unidade (importação explícita)', () => {
     expect(sanitizeStreamUrl('C:\\midia\\video.mkv')).toBe('C:\\midia\\video.mkv');
-    expect(sanitizeStreamUrl('\\\\srv\\share\\video.mkv')).toBe('\\\\srv\\share\\video.mkv');
+  });
+
+  it('rejeita caminho UNC (vazamento de NTLM no SMB)', () => {
+    expect(() => sanitizeStreamUrl('\\\\srv\\share\\video.mkv')).toThrow(/UNC/);
   });
 });
 
@@ -59,15 +62,16 @@ describe('sanitizeHttpHeaders', () => {
   });
 });
 
-describe('buildHttpHeaderFields', () => {
-  it('monta campos no formato --http-header-fields do mpv', () => {
-    expect(buildHttpHeaderFields({ userAgent: 'UA', referrer: 'https://ref' })).toBe(
-      'User-Agent: UA,Referer: https://ref',
-    );
+describe('buildHeaderArgs', () => {
+  it('monta flags dedicadas --user-agent/--referrer do mpv', () => {
+    expect(buildHeaderArgs({ userAgent: 'UA', referrer: 'https://ref' })).toEqual([
+      '--user-agent=UA',
+      '--referrer=https://ref',
+    ]);
   });
 
-  it('retorna undefined sem headers', () => {
-    expect(buildHttpHeaderFields(undefined)).toBeUndefined();
-    expect(buildHttpHeaderFields({})).toBeUndefined();
+  it('retorna lista vazia sem headers', () => {
+    expect(buildHeaderArgs(undefined)).toEqual([]);
+    expect(buildHeaderArgs({})).toEqual([]);
   });
 });

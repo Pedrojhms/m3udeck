@@ -91,9 +91,44 @@ describe('MpvIpcClient', () => {
     await expect(pending).rejects.toThrow(/Pipe fechado/);
   });
 
-  it('connect rejeita quando o pipe não existe', async () => {
-    const client = new MpvIpcClient('\\\\.\\pipe\\iptv-ipc-test-inexistente');
+  it('connect rejeita quando o pipe não existe (após esgotar o retry)', async () => {
+    const client = new MpvIpcClient('\\\\.\\pipe\\iptv-ipc-test-inexistente', undefined, 300);
     openClients.push(client);
     await expect(client.connect()).rejects.toThrow();
+  });
+
+  it('connect tenta de novo até o servidor subir (retry dentro do prazo)', async () => {
+    const pipeName = nextPipeName();
+    setTimeout(() => {
+      void startServer(pipeName, (line, socket) => {
+        const parsed = JSON.parse(line) as { request_id: number };
+        socket.write(`${JSON.stringify({ request_id: parsed.request_id, error: 'success' })}\n`);
+      });
+    }, 150);
+    const client = new MpvIpcClient(pipeName, undefined, 3000);
+    openClients.push(client);
+    await client.connect();
+    const reply = await client.send(['get_property', 'duration']);
+    expect(reply['error']).toBe('success');
+  });
+
+  it('send rejeita quando o mpv responde com error != success', async () => {
+    const pipeName = nextPipeName();
+    await startServer(pipeName, (line, socket) => {
+      const parsed = JSON.parse(line) as { command: unknown[]; request_id: number };
+      const first = parsed.command[0];
+      const name = typeof first === 'object' && first !== null ? (first as Record<string, unknown>)['name'] : first;
+      if (name === 'loadfile') {
+        socket.write(`${JSON.stringify({ request_id: parsed.request_id, error: 'Não foi possível abrir o arquivo' })}\n`);
+        return;
+      }
+      socket.write(`${JSON.stringify({ request_id: parsed.request_id, error: 'success' })}\n`);
+    });
+    const client = new MpvIpcClient(pipeName);
+    openClients.push(client);
+    await client.connect();
+    await expect(
+      client.send([{ name: 'loadfile', url: 'https://a.b/404.ts', flags: 'replace' }]),
+    ).rejects.toThrow(/Não foi possível abrir o arquivo/);
   });
 });

@@ -4,11 +4,12 @@ import type { SpawnFn } from './spawn.js';
 
 /**
  * Descoberta do binário `mpv.exe` (ADR-001):
- * (1) caminho configurado pelo usuário, (2) `resources/bin/mpv/mpv.exe`,
- * (3) `mpv.exe` no PATH do Windows. Sem candidato → `missing_binary`.
+ * (1) caminho configurado pelo usuário (`configured`),
+ * (2) `resources/bin/mpv/mpv.exe` (`bundled`),
+ * (3) `mpv.exe` no PATH do Windows (`path`). Sem candidato → `missing_binary`.
  */
 
-export type BinarySource = 'config' | 'resources' | 'path';
+export type BinarySource = 'configured' | 'bundled' | 'path';
 
 export interface DiscoveryInput {
   configuredPath: string | null;
@@ -38,14 +39,14 @@ export function discoverMpvBinary(input: DiscoveryInput): DiscoveryResult {
 
   if (input.configuredPath !== null && input.configuredPath.length > 0) {
     if (exists(input.configuredPath)) {
-      return { binaryPath: input.configuredPath, source: 'config' };
+      return { binaryPath: input.configuredPath, source: 'configured' };
     }
   }
 
   for (const dir of input.resourcesDirs) {
     const candidate = path.join(dir, 'bin', 'mpv', MPV_EXECUTABLE);
     if (exists(candidate)) {
-      return { binaryPath: candidate, source: 'resources' };
+      return { binaryPath: candidate, source: 'bundled' };
     }
   }
 

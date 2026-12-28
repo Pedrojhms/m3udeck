@@ -36,7 +36,7 @@ describe('discoverMpvBinary', () => {
       configuredPath: 'C:/tools/mpv.exe',
       fileExists: (candidate) => candidate === 'C:/tools/mpv.exe',
     });
-    expect(result).toEqual({ binaryPath: 'C:/tools/mpv.exe', source: 'config' });
+    expect(result).toEqual({ binaryPath: 'C:/tools/mpv.exe', source: 'configured' });
   });
 
   it('configurado inexistente cai para resources/bin/mpv', () => {
@@ -47,7 +47,7 @@ describe('discoverMpvBinary', () => {
     });
     expect(result).toEqual({
       binaryPath: path.join('F:/repo', 'bin', 'mpv', 'mpv.exe'),
-      source: 'resources',
+      source: 'bundled',
     });
   });
 

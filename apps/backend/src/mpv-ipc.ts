@@ -9,6 +9,9 @@ import net from 'node:net';
  * - request:  `{"command":[...],"request_id":N}`
  * - reply:    `{"request_id":N,"error":"success"}` (ou `error` com mensagem)
  * - evento:   `{"event":"file-loaded"}` / `{"event":"property-change","name":...,"data":...}`
+ *
+ * O mpv cria o pipe alguns ms após o spawn: `connect` tenta com retry até um
+ * prazo, e replies com `error != "success"` rejeitam a requisição pendente.
  */
 
 export interface IpcEvent {
@@ -33,8 +36,10 @@ export interface IpcClient {
   readonly connected: boolean;
 }
 
-const CONNECT_TIMEOUT_MS = 5000;
+const CONNECT_DEADLINE_MS = 5000;
+const CONNECT_RETRY_DELAY_MS = 50;
 const SEND_TIMEOUT_MS = 5000;
+const MAX_BUFFER_CHARS = 1024 * 1024;
 
 export class MpvIpcClient implements IpcClient {
   private socket: net.Socket | null = null;
@@ -46,6 +51,7 @@ export class MpvIpcClient implements IpcClient {
   constructor(
     private readonly pipeName: string,
     private readonly connectFn: (name: string) => net.Socket = (name) => net.connect(name),
+    private readonly connectDeadlineMs: number = CONNECT_DEADLINE_MS,
   ) {}
 
   get connected(): boolean {
@@ -54,42 +60,45 @@ export class MpvIpcClient implements IpcClient {
 
   connect(): Promise<void> {
     return new Promise((resolve, reject) => {
-      const socket = this.connectFn(this.pipeName);
-      this.socket = socket;
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (!settled) {
+      const deadline = Date.now() + this.connectDeadlineMs;
+      const tryConnect = (): void => {
+        const socket = this.connectFn(this.pipeName);
+        this.socket = socket;
+        let settled = false;
+        const fail = (err: Error): void => {
+          if (settled) return;
           settled = true;
+          clearTimeout(timer);
           socket.destroy();
-          reject(new Error(`Timeout conectando ao pipe ${this.pipeName}`));
-        }
-      }, CONNECT_TIMEOUT_MS);
-      socket.setEncoding('utf8');
-      socket.on('connect', () => {
-        if (!settled) {
+          if (Date.now() < deadline) {
+            // o mpv cria o pipe pouco após o spawn: tenta de novo até o prazo
+            setTimeout(tryConnect, CONNECT_RETRY_DELAY_MS);
+          } else {
+            reject(err);
+          }
+        };
+        const timer = setTimeout(
+          () => fail(new Error(`Timeout conectando ao pipe ${this.pipeName}`)),
+          Math.max(CONNECT_RETRY_DELAY_MS, deadline - Date.now()),
+        );
+        socket.setEncoding('utf8');
+        socket.on('connect', () => {
+          if (settled) return;
           settled = true;
           clearTimeout(timer);
           resolve();
-        }
-      });
-      socket.on('error', (err) => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          reject(err);
-        } else {
-          this.failAll(new Error(`Pipe encerrado: ${err.message}`));
-        }
-      });
-      socket.on('close', () => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          reject(new Error(`Pipe fechado antes de conectar: ${this.pipeName}`));
-        }
-        this.failAll(new Error('Pipe fechado pelo servidor'));
-      });
-      socket.on('data', (chunk: string) => this.onData(chunk));
+        });
+        socket.on('error', (err) => fail(err));
+        socket.on('close', () => {
+          if (settled) {
+            this.failAll(new Error('Pipe fechado pelo servidor'));
+          } else {
+            fail(new Error(`Pipe fechado antes de conectar: ${this.pipeName}`));
+          }
+        });
+        socket.on('data', (chunk: string) => this.onData(chunk));
+      };
+      tryConnect();
     });
   }
 
@@ -102,6 +111,13 @@ export class MpvIpcClient implements IpcClient {
 
   private onData(chunk: string): void {
     this.buffer += chunk;
+    if (this.buffer.length > MAX_BUFFER_CHARS) {
+      // linha sem newline crescente: descarta para não crescer sem limite
+      this.buffer = '';
+      this.failAll(new Error('Buffer IPC excedido sem newline'));
+      this.socket?.destroy();
+      return;
+    }
     let newlineIndex = this.buffer.indexOf('\n');
     while (newlineIndex !== -1) {
       const line = this.buffer.slice(0, newlineIndex).trim();
@@ -134,7 +150,12 @@ export class MpvIpcClient implements IpcClient {
       const entry = this.pending.get(requestId);
       if (entry !== undefined) {
         this.pending.delete(requestId);
-        entry.resolve(message as unknown as IpcReply);
+        const error = message['error'];
+        if (error !== undefined && error !== 'success') {
+          entry.reject(new Error(`mpv respondeu com erro: ${describeIpcError(error)}`));
+        } else {
+          entry.resolve(message as unknown as IpcReply);
+        }
       }
     }
   }
@@ -182,4 +203,13 @@ export class MpvIpcClient implements IpcClient {
     this.socket?.destroy();
     this.socket = null;
   }
+}
+
+function describeIpcError(error: unknown): string {
+  if (typeof error === 'string') return error;
+  if (typeof error === 'object' && error !== null) {
+    const obj = error as Record<string, unknown>;
+    if (typeof obj['error'] === 'string') return obj['error'];
+  }
+  return JSON.stringify(error);
 }

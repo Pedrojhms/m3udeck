@@ -5,6 +5,7 @@ import type {
   CreatePlaylistSourceInput,
   MediaCategory,
   PlayMediaRequest,
+  SeekMode,
   UpdatePlaylistSourceInput,
 } from '@iptv/contracts';
 import { CatalogService } from './catalog.js';
@@ -64,8 +65,8 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   ipcMain.handle(IPC_CHANNELS.PLAYER_PAUSE, () => player.pause());
   ipcMain.handle(IPC_CHANNELS.PLAYER_RESUME, () => player.resume());
   ipcMain.handle(IPC_CHANNELS.PLAYER_STOP, () => player.stop());
-  ipcMain.handle(IPC_CHANNELS.PLAYER_SEEK, (_event, positionSec: number) =>
-    player.seek(positionSec),
+  ipcMain.handle(IPC_CHANNELS.PLAYER_SEEK, (_event, positionSec: number, mode?: SeekMode) =>
+    player.seek(positionSec, mode),
   );
   ipcMain.handle(IPC_CHANNELS.PLAYER_SET_VOLUME, (_event, volume: number) =>
     player.setVolume(volume),
