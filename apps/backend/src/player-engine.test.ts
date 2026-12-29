@@ -272,6 +272,7 @@ afterEach(async () => {
     for (const server of harness.servers) {
       await server.close();
     }
+    harness.store.close();
     rmSync(harness.dir, { recursive: true, force: true });
   }
 });

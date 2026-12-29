@@ -1,5 +1,6 @@
+import { Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
-import { parseExtendedM3u } from './m3u.js';
+import { iterateExtendedM3u, parseExtendedM3u, parseExtendedM3uStream } from './m3u.js';
 
 describe('parseExtendedM3u', () => {
   it('parseia #EXTM3U, #EXTINF com atributos entre aspas e título', () => {
@@ -196,5 +197,98 @@ describe('parseExtendedM3u', () => {
     const result = parseExtendedM3u(text);
     expect(result.entries).toHaveLength(1);
     expect(result.entries[0]!.title).toBe('canal um');
+  });
+
+  it('título vazio após a vírgula do EXTINF cai no fallback titleFromUrl', () => {
+    const text = [
+      '#EXTM3U',
+      '#EXTINF:-1 group-title="Aberta",',
+      'https://stream.example/canal-sem-titulo.m3u8',
+    ].join('\n');
+    const result = parseExtendedM3u(text);
+    expect(result.warningsCount).toBe(0);
+    expect(result.entries).toHaveLength(1);
+    expect(result.entries[0]!.title).toBe('canal-sem-titulo');
+    expect(result.entries[0]!.groupTitle).toBe('Aberta');
+  });
+
+  it('diretivas HLS conhecidas (#EXT-X-*) não contam como aviso', () => {
+    const text = [
+      '#EXTM3U',
+      '#EXT-X-SESSION-DATA:DATA-ID="com.xui.1_5_5r2"',
+      '#EXT-X-VERSION:3',
+      '#EXT-X-TARGETDURATION:10',
+      '#EXT-X-MAP:URI="init.mp4"',
+      '#EXT-X-STREAM-INF:BANDWIDTH=1000',
+      '#EXT-X-ENDLIST',
+      '#EXTINF:-1,Canal',
+      'https://stream.example/canal.m3u8',
+    ].join('\n');
+    const result = parseExtendedM3u(text);
+    expect(result.warningsCount).toBe(0);
+    expect(result.entries).toHaveLength(1);
+  });
+
+  it('fixture sintética com padrões reais: tvg-id vazio, grupo misto e URL .ts', () => {
+    const text = [
+      '#EXTM3U',
+      '#EXT-X-SESSION-DATA:DATA-ID="com.xui.1_5_13"',
+      '#EXTINF:-1 tvg-id="" tvg-name="A&E FHD H.265" tvg-logo="https://img.example/a.png" group-title="CANAIS: FILMES E SÉRIES ✨",A&E FHD H.265',
+      'http://cdn.example:80/live/usuario/senha/10001.ts',
+    ].join('\n');
+    const result = parseExtendedM3u(text);
+    expect(result.warningsCount).toBe(0);
+    const entry = result.entries[0]!;
+    expect(entry.title).toBe('A&E FHD H.265');
+    expect(entry.tvgId).toBe('');
+    expect(entry.tvgName).toBe('A&E FHD H.265');
+    expect(entry.groupTitle).toBe('CANAIS: FILMES E SÉRIES ✨');
+    expect(entry.streamUrl).toBe('http://cdn.example:80/live/usuario/senha/10001.ts');
+  });
+});
+
+describe('parseExtendedM3uStream', () => {
+  const text = [
+    '#EXTM3U',
+    '#EXTGRP:Esportes',
+    '#EXTINF:-1 group-title="Notícias",Canal Um',
+    'https://stream.example/um.m3u8',
+    '#EXTINF:-1 sem vírgula',
+    '#EXTINF:-1,Canal Dois',
+    'https://stream.example/dois.m3u8',
+  ].join('\n');
+
+  it('mesma semântica do parser síncrono (entradas + warnings)', async () => {
+    const streamed = await parseExtendedM3uStream(Readable.from([text]));
+    const sync = parseExtendedM3u(text);
+    expect(streamed.warningsCount).toBe(sync.warningsCount);
+    expect(streamed.entries).toEqual(sync.entries);
+    expect(streamed.entries).toHaveLength(2);
+  });
+
+  it('iterateExtendedM3u emite entradas incrementalmente e devolve stats no return', async () => {
+    const gen = iterateExtendedM3u(Readable.from([text]));
+    const first = await gen.next();
+    if (first.done === true) throw new Error('inesperado: generator terminou cedo');
+    expect(first.value.title).toBe('Canal Um');
+    expect(first.value.groupTitle).toBe('Notícias'); // #EXTGRP mesclado
+    const second = await gen.next();
+    if (second.done === true) throw new Error('inesperado: generator terminou cedo');
+    expect(second.value.title).toBe('Canal Dois');
+    const end = await gen.next();
+    if (end.done !== true) throw new Error('inesperado: generator não terminou');
+    expect(end.value.warningsCount).toBe(1); // EXTINF sem vírgula
+  });
+
+  it('aceita caminhos locais apenas com allowLocalPaths', async () => {
+    const local = ['#EXTM3U', '#EXTINF:-1,Local', 'C:\\plays\\x.m3u'].join('\n');
+    const rejected = await parseExtendedM3uStream(Readable.from([local]));
+    expect(rejected.warningsCount).toBe(1);
+    expect(rejected.entries).toHaveLength(0);
+    const accepted = await parseExtendedM3uStream(Readable.from([local]), {
+      allowLocalPaths: true,
+    });
+    expect(accepted.warningsCount).toBe(0);
+    expect(accepted.entries[0]!.streamUrl).toBe('C:\\plays\\x.m3u');
   });
 });
