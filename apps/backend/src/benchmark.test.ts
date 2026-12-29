@@ -110,6 +110,9 @@ describe('benchmark 300.000 itens', () => {
       expect(catFirstMs).toBeLessThan(200);
       expect(catMs).toBeLessThan(500);
     },
-    300_000,
+    // O timeout do teste precisa folga acima do orçamento de sync do CI
+    // (300 s): em runner lento o sync consome o orçamento e o teste morria no
+    // limite antes das asserções.
+    600_000,
   );
 });
