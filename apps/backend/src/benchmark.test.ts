@@ -83,12 +83,30 @@ describe('benchmark 300.000 itens', () => {
       const searchMs = performance.now() - searchStart;
       expect(search.total).toBe(1);
 
+      // Índice composto (category, title): filtro de categoria + ordenação por
+      // título + LIMIT cedo na ordem do índice — sem ordenar a categoria inteira.
+      // Critério de aceite do card: 1ª página por categoria < 200 ms em banco 300k.
+      const catFirstStart = performance.now();
+      const catFirstPage = catalog.query({ category: 'live', limit: 100, offset: 0 });
+      const catFirstMs = performance.now() - catFirstStart;
+      expect(catFirstPage.total).toBe(ITEM_COUNT);
+      expect(catFirstPage.items).toHaveLength(100);
+
+      // Offset profundo permanece como teste extra de escala.
+      const catStart = performance.now();
+      const catPage = catalog.query({ category: 'live', limit: 100, offset: 50_000 });
+      const catMs = performance.now() - catStart;
+      expect(catPage.total).toBe(ITEM_COUNT);
+      expect(catPage.items).toHaveLength(100);
+
       // Margem generosa para máquinas lentas; o objetivo é provar escala, não microtimming.
-      // Metas do card: query paginada < 50 ms e listGroups < 200 ms com 300k itens.
+      // Metas do card: 1ª página por categoria < 200 ms; offset profundo < 500 ms.
       expect(syncMs).toBeLessThan(120_000);
       expect(queryMs).toBeLessThan(2_000);
       expect(groupsMs).toBeLessThan(5_000);
       expect(searchMs).toBeLessThan(2_000);
+      expect(catFirstMs).toBeLessThan(200);
+      expect(catMs).toBeLessThan(500);
     },
     300_000,
   );

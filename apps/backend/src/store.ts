@@ -143,9 +143,19 @@ CREATE TABLE IF NOT EXISTS items (
   payload_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_items_source ON items(source_id);
-CREATE INDEX IF NOT EXISTS idx_items_category ON items(category);
 CREATE INDEX IF NOT EXISTS idx_items_group ON items(group_title);
 CREATE INDEX IF NOT EXISTS idx_items_title ON items(title);
+-- Índices compostos para catálogo 300k+ (t_aa0671a5): (category, title) atende
+-- filtro de categoria + ordenação por título de queryCatalog sem ordenar a
+-- categoria inteira (LIMIT para cedo na ordem do índice);
+-- (category, group_title, title) faz o GROUP BY de listGroupSummaries fluir do
+-- índice. CREATE INDEX IF NOT EXISTS roda a cada boot: bancos existentes
+-- migram sozinhos no primeiro boot após o upgrade.
+CREATE INDEX IF NOT EXISTS idx_items_category_title ON items(category, title);
+CREATE INDEX IF NOT EXISTS idx_items_category_group_title ON items(category, group_title, title);
+-- idx_items_category é prefixo estrito dos dois compostos (redundante): removido
+-- de forma idempotente para não pesar o INSERT do sync.
+DROP INDEX IF EXISTS idx_items_category;
 `;
 
 /**

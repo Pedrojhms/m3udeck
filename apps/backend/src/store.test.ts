@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MediaItem, PlaylistSource } from '@m3udeck/contracts';
 import { Store, isSqliteAvailable } from './store.js';
 
@@ -227,5 +227,129 @@ describe('Store', () => {
     const reopened = new Store(dir);
     stores.push(reopened);
     expect(reopened.loadItems()).toHaveLength(2);
+  });
+});
+
+describe('índices compostos do catálogo (t_aa0671a5)', () => {
+  async function indexSqlByName(dbPath: string): Promise<Map<string, string>> {
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(dbPath);
+    try {
+      const rows = db
+        .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'items'")
+        .all() as { name: string; sql: string }[];
+      return new Map(rows.map((row) => [row.name, row.sql]));
+    } finally {
+      db.close();
+    }
+  }
+
+  it('banco novo cria os dois compostos e não cria o idx_items_category redundante', async () => {
+    const store = makeStore();
+    const indexes = await indexSqlByName(path.join(store.dir, 'catalog.sqlite'));
+    expect(indexes.get('idx_items_category_title')).toMatch(/category\s*,\s*title/i);
+    expect(indexes.get('idx_items_category_group_title')).toMatch(
+      /category\s*,\s*group_title\s*,\s*title/i,
+    );
+    expect(indexes.has('idx_items_category')).toBe(false);
+    // índices single-column existentes permanecem
+    expect(indexes.has('idx_items_source')).toBe(true);
+    expect(indexes.has('idx_items_group')).toBe(true);
+    expect(indexes.has('idx_items_title')).toBe(true);
+  });
+
+  it('banco existente migra no primeiro boot: ganha os compostos, perde o redundante, dados intactos', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'iptv-store-idx-'));
+    dirs.push(dir);
+    const dbPath = path.join(dir, 'catalog.sqlite');
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(dbPath);
+    db.exec(
+      `CREATE TABLE items (
+         id TEXT PRIMARY KEY,
+         source_id TEXT NOT NULL,
+         title TEXT NOT NULL,
+         group_title TEXT NOT NULL DEFAULT '',
+         category TEXT NOT NULL,
+         stream_url TEXT NOT NULL,
+         payload_json TEXT NOT NULL
+       );
+       CREATE INDEX idx_items_source ON items(source_id);
+       CREATE INDEX idx_items_category ON items(category);
+       CREATE INDEX idx_items_group ON items(group_title);
+       CREATE INDEX idx_items_title ON items(title);`,
+    );
+    const legacy = item('old1', 's1', 'Canal Antigo');
+    db.prepare(
+      'INSERT INTO items (id, source_id, title, group_title, category, stream_url, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      legacy.id,
+      legacy.sourceId,
+      legacy.title,
+      legacy.groupTitle,
+      legacy.category,
+      legacy.streamUrl,
+      JSON.stringify(legacy),
+    );
+    db.close();
+
+    const store = new Store(dir);
+    stores.push(store);
+    const indexes = await indexSqlByName(dbPath);
+    expect(indexes.has('idx_items_category_title')).toBe(true);
+    expect(indexes.has('idx_items_category_group_title')).toBe(true);
+    expect(indexes.has('idx_items_category')).toBe(false);
+    expect(store.loadItems()).toHaveLength(1);
+
+    // Idempotência: reabrir não falha nem perde itens.
+    const reopened = new Store(dir);
+    stores.push(reopened);
+    expect(reopened.loadItems()).toHaveLength(1);
+    const indexesAgain = await indexSqlByName(dbPath);
+    expect(indexesAgain.has('idx_items_category_title')).toBe(true);
+    expect(indexesAgain.has('idx_items_category')).toBe(false);
+  });
+
+  it('planos reais do Store: paginação por categoria usa idx_items_category_title sem TEMP B-TREE; GROUP BY usa o composto de grupo', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    // Captura o SQL real preparado pelo Store (sem copiar SQL à mão no teste).
+    const spy = vi.spyOn(DatabaseSync.prototype, 'prepare');
+    const store = makeStore();
+    store.replaceItemsForSource('s1', [
+      item('p1', 's1', 'Canal Um'),
+      item('p2', 's1', 'Canal Dois'),
+      { ...item('p3', 's1', 'Filme A'), category: 'movie' },
+    ]);
+    spy.mock.calls.length = 0; // descarta o prepare do replaceItemsForSource
+    store.queryCatalog({ category: 'live', limit: 100, offset: 0, excludeSourceIds: ['off'] });
+    store.listGroupSummaries('live');
+    const prepared = spy.mock.calls.map(([sql]) => sql as string);
+    spy.mockRestore();
+
+    const pageSql = prepared.find(
+      (sql) => sql.includes('SELECT i.payload_json') && sql.includes('ORDER BY i.title'),
+    );
+    const groupSql = prepared.find((sql) => sql.includes('GROUP BY i.group_title'));
+    expect(pageSql).toBeDefined();
+    expect(groupSql).toBeDefined();
+
+    const db = new DatabaseSync(path.join(store.dir, 'catalog.sqlite'));
+    try {
+      const pagePlan = db
+        .prepare(`EXPLAIN QUERY PLAN ${pageSql}`)
+        .all('live', 'off', 100, 0) as { detail: string }[];
+      const pageDetail = pagePlan.map((row) => row.detail).join(' | ');
+      expect(pageDetail).toContain('idx_items_category_title');
+      expect(pageDetail).not.toContain('TEMP B-TREE');
+
+      const groupPlan = db
+        .prepare(`EXPLAIN QUERY PLAN ${groupSql}`)
+        .all('live') as { detail: string }[];
+      const groupDetail = groupPlan.map((row) => row.detail).join(' | ');
+      expect(groupDetail).toContain('idx_items_category_group_title');
+      expect(groupDetail).not.toContain('TEMP B-TREE');
+    } finally {
+      db.close();
+    }
   });
 });
