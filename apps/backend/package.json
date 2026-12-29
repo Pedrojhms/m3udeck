@@ -11,7 +11,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@m3udeck/contracts": "*"
+    "@m3udeck/contracts": "*",
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
