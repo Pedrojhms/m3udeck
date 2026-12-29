@@ -189,6 +189,26 @@ export class UpdateService {
       const response = await fetchImpl(GITHUB_LATEST_RELEASE_URL, {
         headers: { Accept: GITHUB_ACCEPT_HEADER },
       });
+      const checkedAt = (this.deps.now ?? (() => new Date().toISOString()))();
+      // 404 = repositório sem nenhuma Release publicada: é o estado normal
+      // antes da primeira release — "sem atualizações disponíveis", sem banner
+      // de erro no startup (t_62906c2a).
+      if (response.status === 404) {
+        this.state = {
+          mode: this.mode,
+          status: 'not-available',
+          currentVersion: this.currentVersion,
+          latestVersion: null,
+          updateAvailable: false,
+          releaseUrl: null,
+          releaseNotes: null,
+          assetName: null,
+          checkedAt,
+          error: null,
+        };
+        this.setStatus(this.state.status, null, true);
+        return this.getState();
+      }
       if (!response.ok) {
         throw new Error(`GitHub API respondeu ${String(response.status)}`);
       }
@@ -207,7 +227,7 @@ export class UpdateService {
         releaseUrl: typeof release.html_url === 'string' ? release.html_url : null,
         releaseNotes: notes,
         assetName: pickAssetName(release.assets, this.mode, latestVersion),
-        checkedAt: (this.deps.now ?? (() => new Date().toISOString()))(),
+        checkedAt,
         error: null,
       };
     } catch (error) {

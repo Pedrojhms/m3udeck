@@ -221,6 +221,25 @@ describe('UpdateService.check — parsing da release', () => {
     expect(result.error).toContain('403');
   });
 
+  it('404 da API (repo sem release publicada) → not-available sem banner de erro', async () => {
+    const { impl } = makeFetch(null, { ok: false, status: 404 });
+    const { service, events } = makeService({ mode: 'nsis', fetchImpl: impl });
+    const result = await service.check();
+    expect(result.status).toBe('not-available');
+    expect(result.latestVersion).toBeNull();
+    expect(result.updateAvailable).toBe(false);
+    expect(result.releaseUrl).toBeNull();
+    expect(result.releaseNotes).toBeNull();
+    expect(result.assetName).toBeNull();
+    expect(result.error).toBeNull();
+    expect(result.checkedAt).toBe(FIXED_NOW);
+    expect(events[events.length - 1]).toEqual({
+      status: 'not-available',
+      progressPercent: null,
+      result,
+    });
+  });
+
   it('tag ausente/vazia → status error', async () => {
     const { impl } = makeFetch(releaseFixture({ tag_name: '  v  ' }));
     const { service } = makeService({ mode: 'nsis', fetchImpl: impl });
