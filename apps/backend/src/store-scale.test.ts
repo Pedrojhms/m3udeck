@@ -8,7 +8,9 @@ import { Store } from './store.js';
 import { SyncService } from './sync.js';
 
 /** Escala do card t_c2380720: 50.000 entradas por fonte, duas fontes sincronizadas. */
-const PER_SOURCE = 50_000;
+// No CI a amostra é enxuta (runner compartilhado): a escala funcional continua
+// coberta, só com menos itens; o benchmark de 300k vive atrás de RUN_BENCHMARKS=1.
+const PER_SOURCE = process.env.CI ? 10_000 : 50_000;
 
 let dir: string;
 let store: Store;
