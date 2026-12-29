@@ -125,7 +125,9 @@ describe('store escalável — duas fontes de 50.000 entradas', () => {
       const filtered = catalog.query({ groupTitle: 'Notícias', limit: 50, offset: 10 });
       expect(filtered.total).toBe(Math.ceil((PER_SOURCE * 2) / 3));
       expect(filtered.items).toHaveLength(50);
-      const search = catalog.query({ search: 'Canal ccc 042000', limit: 10 });
+      // Alvo derivado da amostra: um índice fixo não existe no catálogo enxuto do CI.
+      const target = String(PER_SOURCE).padStart(6, '0');
+      const search = catalog.query({ search: `Canal ccc ${target}`, limit: 10 });
       expect(search.total).toBe(1);
 
       const deltaMB = heapDeltaMB(heapBefore);
