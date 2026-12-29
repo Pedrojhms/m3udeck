@@ -351,7 +351,7 @@ describe('MpvPlayerEngine', () => {
     await expect(harness.engine.setBinaryPath('\\\\srv\\share\\mpv.exe')).rejects.toThrow(/UNC/);
   });
 
-  it('spawna mpv com shell:false, wid, pipe único, flags de endurecimento e loadfile nomeado', async () => {
+  it('spawna mpv com shell:false, wid, pipe único, flags de endurecimento e loadfile em forma de array', async () => {
     const harness = await makeHarness();
     await harness.engine.play({
       itemId: 'item-1',
@@ -388,10 +388,14 @@ describe('MpvPlayerEngine', () => {
     expect(pipeArg?.startsWith('--input-ipc-server=\\\\.\\pipe\\iptv-engine-test-')).toBe(true);
     // pipeNamePrefix do harness garante unicidade por teste (.hermes.md §4):
     expect(pipeArg).toContain(String(process.pid));
-    // loadfile com argumentos nomeados (B3); start como string (R2-B3):
+    // loadfile na forma de array (o build mpv 0.42 dev rejeita {name:...});
+    // startPositionSec vira seek absoluto após o loadfile (options são rejeitadas):
     expect(lastServer(harness).commands).toContainEqual([
-      { name: 'loadfile', url: 'https://stream.example/a.ts', flags: 'replace', options: { start: '30' } },
+      'loadfile',
+      'https://stream.example/a.ts',
+      'replace',
     ]);
+    expect(lastServer(harness).commands).toContainEqual(['seek', 30, 'absolute']);
     expect(harness.viewport.ensured).toBe(1);
   });
 
@@ -399,14 +403,8 @@ describe('MpvPlayerEngine', () => {
     const harness = await makeHarness();
     await playAndLoad(harness);
     const observed = lastServer(harness)
-      .commands.map((command) => command[0])
-      .filter(
-        (entry): entry is Record<string, unknown> =>
-          typeof entry === 'object' &&
-          entry !== null &&
-          (entry as Record<string, unknown>)['name'] === 'observe_property',
-      )
-      .map((entry) => entry['property']);
+      .commands.filter((command) => command[0] === 'observe_property')
+      .map((command) => String(command[2]));
     expect(observed).toEqual([
       'time-pos',
       'duration',
@@ -479,7 +477,9 @@ describe('MpvPlayerEngine', () => {
       headers: { userAgent: 'Renderer/9.9' },
     });
     expect(lastServer(harness).commands).toContainEqual([
-      { name: 'loadfile', url: 'https://catalog.example/a.ts', flags: 'replace' },
+      'loadfile',
+      'https://catalog.example/a.ts',
+      'replace',
     ]);
     const { args } = harness.playerProcesses[0]!;
     expect(args).toContain('--user-agent=Catalog/1.0');

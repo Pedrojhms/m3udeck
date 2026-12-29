@@ -1,0 +1,8 @@
+#EXTM3U
+# Fixture local determinístico para o smoke E2E (M3).
+# Streams reais e estáveis (VOD), para exercitar o caminho play local
+# sem depender de hosts ao vivo que podem estar offline/geo-bloqueados.
+#EXTINF:-1 tvg-id="blazes" group-title="Test",For Bigger Blazes
+http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4
+#EXTINF:-1 tvg-id="sintel" group-title="Test",Sintel HLS
+https://test-streams.mux.dev/x36xhzz/url_0/193039199_mp4_h264_aac_hd_7.m3u8

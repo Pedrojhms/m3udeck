@@ -479,7 +479,9 @@ export class MpvPlayerEngine implements IPlayerEngine {
 
   private async registerObservers(client: IpcClient): Promise<void> {
     for (const [index, name] of OBSERVED_PROPERTIES.entries()) {
-      await client.send([{ name: 'observe_property', identifier: index + 1, property: name }]);
+      // Forma de array: o build mpv bundled (0.42 dev) rejeita comandos
+      // estruturados {name:...} com "invalid parameter" (descoberto no E2E M3).
+      await client.send(['observe_property', index + 1, name]);
     }
   }
 
@@ -705,13 +707,14 @@ export class MpvPlayerEngine implements IPlayerEngine {
     this.intentionalStop = false;
     this.emit();
     const proc = await this.ensureProcess(headers); // falha já emitida como 'error'
-    const command: Record<string, unknown> = { name: 'loadfile', url, flags: 'replace' };
-    if (start !== undefined && start > 0) {
-      // o IPC JSON do mpv espera strings nos options (R2-B3)
-      command['options'] = { start: String(start) };
-    }
+    // Forma de array: o build mpv bundled (0.42 dev) rejeita comandos
+    // estruturados {name:...} com "invalid parameter" (descoberto no E2E M3).
+    // Options de loadfile também são rejeitadas: start>0 vira seek absoluto.
     try {
-      await proc.client.send([command]);
+      await proc.client.send(['loadfile', url, 'replace']);
+      if (start !== undefined && start > 0) {
+        await proc.client.send(['seek', start, 'absolute']).catch(() => undefined);
+      }
     } catch (error) {
       // falha do loadfile não pode deixar o estado preso em 'loading' (R2-B3):
       // contrato exige falha assíncrona como status 'error'

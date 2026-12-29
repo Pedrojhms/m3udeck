@@ -26,6 +26,7 @@ channels/
 # Bundled external binaries (downloaded during build/setup)
 resources/bin/mpv/*.exe
 resources/bin/mpv/*.dll
+bin/mpv/
 
 # OS / IDE
 .DS_Store
