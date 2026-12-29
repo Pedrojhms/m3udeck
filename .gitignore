@@ -4,7 +4,7 @@ node_modules/
 # Build outputs
 dist/
 out/
-release/
+/release/
 build/
 *.tsbuildinfo
 
@@ -27,6 +27,9 @@ channels/
 resources/bin/mpv/*.exe
 resources/bin/mpv/*.dll
 bin/mpv/
+
+# Staging do electron-builder (montado por scripts/release/stage-app.mjs)
+release-app/
 
 # OS / IDE
 .DS_Store

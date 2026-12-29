@@ -1,0 +1,14 @@
+{
+  "mpv": {
+    "version": "v0.42.0-5-g55d3feb45",
+    "source": "shinchiro/mpv-winbuild-cmake",
+    "snapshot": "20261108",
+    "archive": "mpv-x86_64-v3-20261108-git-55d3feb45c.7z",
+    "url": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261108/mpv-x86_64-v3-20261108-git-55d3feb45c.7z",
+    "archiveSha256": "93c15ef696a4f208259c819a40e39a1c8219723063cee13c67e88bd7304d7d65",
+    "files": {
+      "mpv.exe": "26a3caad3a9c8426c846cf50106028bc1ba2f4f1dc1bd053323b015486f68202",
+      "d3dcompiler_43.dll": "4b074a3976399dc735484f5d43d04b519b7bdee8ac719d9ab8ed6bd4e6be0345"
+    }
+  }
+}

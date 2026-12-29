@@ -10,6 +10,7 @@ export default tseslint.config(
       '**/out/**',
       '**/build/**',
       '**/release/**',
+      'release-app/**',
       '**/coverage/**',
       'channels/**',
       '.worktrees/**',
