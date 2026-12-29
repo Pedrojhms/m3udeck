@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -55,8 +55,48 @@ describe('smoke playlist real channels/Canais.m3u8', () => {
       expect(result.parsedCount).toBe(290_222);
       expect(result.warningsCount).toBe(0);
       expect(live + series + movie).toBe(result.parsedCount);
-      // Streaming: heap não pode crescer na ordem do arquivo (76 MB).
-      expect(heapAfter - heapBefore).toBeLessThan(256 * 1024 * 1024);
+
+      // Segunda fonte (reprodução do card t_c2380720: OOM determinístico no
+      // segundo sync com o ndjson antigo). Sintética: 50.000 entradas.
+      const secondFile = path.join(dir, 'segunda.m3u');
+      const secondLines: string[] = ['#EXTM3U'];
+      for (let i = 0; i < 50_000; i += 1) {
+        secondLines.push(`#EXTINF:-1 group-title="Notícias",Canal B ${String(i).padStart(6, '0')}`);
+        secondLines.push(`https://stream.example/b/canal-${i}.m3u8`);
+      }
+      writeFileSync(secondFile, secondLines.join('\n'), 'utf8');
+      const second: PlaylistSource = {
+        id: 'smoke-2',
+        name: 'Smoke segunda fonte',
+        kind: 'file',
+        location: secondFile,
+        categoryHint: 'auto',
+        enabled: true,
+        autoRefresh: false,
+        lastSyncedAt: null,
+        itemCount: 0,
+        lastError: null,
+      };
+      store.saveSources([source, second]);
+      const result2 = await sync.syncSource(second);
+      expect(result2.parsedCount).toBe(50_000);
+      expect(result2.warningsCount).toBe(0);
+      expect(store.countItemsForSource('smoke-2')).toBe(50_000);
+      expect(store.countItemsForSource('smoke')).toBe(290_222);
+
+      const heapAfter2 = process.memoryUsage().heapUsed;
+      console.log(
+        JSON.stringify({
+          secondSource: {
+            parsedCount: result2.parsedCount,
+            heapDeltaTotalMB: Math.round((heapAfter2 - heapBefore) / 1024 / 1024),
+          },
+        }),
+      );
+
+      // Streaming: heap não pode crescer na ordem do arquivo (76 MB) nem com a
+      // segunda fonte (limite somado, com margem para GC tardio).
+      expect(heapAfter2 - heapBefore).toBeLessThan(512 * 1024 * 1024);
 
       store.close();
       rmSync(dir, { recursive: true, force: true });

@@ -1,10 +1,17 @@
 import {
+  appendFileSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   renameSync,
+  statSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type {
@@ -64,6 +71,63 @@ function atomicWrite(file: string, data: string): void {
 
 function escapeLike(needle: string): string {
   return needle.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+/**
+ * Itera as linhas de um arquivo NDJSON em streaming síncrono (buffer fixo de
+ * 64 KB), sem materializar o arquivo inteiro. StringDecoder cuida de
+ * caracteres multi-byte divididos entre os chunks.
+ */
+function forEachNdjsonLine(file: string, onLine: (line: string) => void): void {
+  const fd = openSync(file, 'r');
+  try {
+    const decoder = new StringDecoder('utf8');
+    const buffer = Buffer.alloc(64 * 1024);
+    let pending = '';
+    for (;;) {
+      const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      pending += decoder.write(buffer.subarray(0, bytesRead));
+      let newline = pending.indexOf('\n');
+      while (newline !== -1) {
+        onLine(pending.slice(0, newline));
+        pending = pending.slice(newline + 1);
+        newline = pending.indexOf('\n');
+      }
+    }
+    pending += decoder.end();
+    if (pending.length > 0) onLine(pending);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Acumula linhas e as grava em blocos (~1 MB) para evitar syscall por linha. */
+class LineBatchWriter {
+  private pending: string[] = [];
+  private pendingBytes = 0;
+
+  constructor(
+    private readonly fd: number,
+    private readonly flushAtBytes = 1024 * 1024,
+  ) {}
+
+  write(line: string): void {
+    this.pending.push(line);
+    this.pendingBytes += line.length + 1;
+    if (this.pendingBytes >= this.flushAtBytes) this.flush();
+  }
+
+  flush(): void {
+    if (this.pending.length === 0) return;
+    writeSync(this.fd, `${this.pending.join('\n')}\n`);
+    this.pending = [];
+    this.pendingBytes = 0;
+  }
+
+  close(): void {
+    this.flush();
+  }
 }
 
 const ITEMS_SCHEMA = `
@@ -143,6 +207,62 @@ export class Store {
 
   // ------------------------------------------------- catálogo (SQLite/NDJSON)
 
+  /**
+   * Reescreve o NDJSON legado mantendo apenas as linhas de outras fontes (ou
+   * todas, quando `keepSourceId` é null) e anexando `extra` ao fim. Streaming
+   * por linhas com buffer fixo: memória O(buffer), não O(catálogo).
+   */
+  private rewriteNdjson(keepSourceId: string | null, extra: readonly MediaItem[] = []): void {
+    const tmp = `${this.catalogFile}.${process.pid}.${Date.now()}.tmp`;
+    const fd = openSync(tmp, 'w');
+    const writer = new LineBatchWriter(fd);
+    try {
+      if (existsSync(this.catalogFile)) {
+        forEachNdjsonLine(this.catalogFile, (line) => {
+          const trimmed = line.trim();
+          if (trimmed.length === 0) return;
+          if (keepSourceId === null) {
+            writer.write(trimmed);
+            return;
+          }
+          try {
+            if ((JSON.parse(trimmed) as MediaItem).sourceId !== keepSourceId) {
+              writer.write(trimmed);
+            }
+          } catch {
+            // linha corrompida: descartada (mesma tolerância do loadItems legado)
+          }
+        });
+      }
+      for (const item of extra) writer.write(JSON.stringify(item));
+    } finally {
+      writer.close();
+      closeSync(fd);
+    }
+    renameSync(tmp, this.catalogFile);
+    this.itemIndex = null;
+  }
+
+  /** Anexa linhas ao fim do NDJSON legado, garantindo o separador de linha anterior. */
+  private appendNdjsonLines(lines: readonly string[]): void {
+    if (lines.length === 0) return;
+    let prefix = '';
+    const stat = statSync(this.catalogFile, { throwIfNoEntry: false });
+    if (stat === undefined) {
+      writeFileSync(this.catalogFile, '');
+    } else if (stat.size > 0) {
+      const fd = openSync(this.catalogFile, 'r');
+      try {
+        const last = Buffer.alloc(1);
+        readSync(fd, last, 0, 1, stat.size - 1);
+        if (last[0] !== 0x0a) prefix = '\n';
+      } finally {
+        closeSync(fd);
+      }
+    }
+    appendFileSync(this.catalogFile, `${prefix}${lines.join('\n')}\n`, 'utf8');
+  }
+
   /** Todos os itens do catálogo (caminho de teste/compatibilidade; consultas de UI usam queryCatalog). */
   loadItems(): MediaItem[] {
     if (this.db !== null) {
@@ -207,11 +327,7 @@ export class Store {
       }
       return;
     }
-    const others = this.loadItems().filter((item) => item.sourceId !== sourceId);
-    const all = [...others, ...items];
-    const data = all.map((item) => JSON.stringify(item)).join('\n');
-    atomicWrite(this.catalogFile, data.length > 0 ? `${data}\n` : '');
-    this.itemIndex = null;
+    this.rewriteNdjson(sourceId, items);
   }
 
   removeItemsForSource(sourceId: string): void {
@@ -219,10 +335,7 @@ export class Store {
       this.db.prepare('DELETE FROM items WHERE source_id = ?').run(sourceId);
       return;
     }
-    const others = this.loadItems().filter((item) => item.sourceId !== sourceId);
-    const data = others.map((item) => JSON.stringify(item)).join('\n');
-    atomicWrite(this.catalogFile, data.length > 0 ? `${data}\n` : '');
-    this.itemIndex = null;
+    this.rewriteNdjson(sourceId);
   }
 
   /**
@@ -236,10 +349,7 @@ export class Store {
       this.db.prepare('DELETE FROM items WHERE source_id = ?').run(sourceId);
       return;
     }
-    const others = this.loadItems().filter((item) => item.sourceId !== sourceId);
-    const data = others.map((item) => JSON.stringify(item)).join('\n');
-    atomicWrite(this.catalogFile, data.length > 0 ? `${data}\n` : '');
-    this.itemIndex = null;
+    this.rewriteNdjson(sourceId);
   }
 
   /** Insere um lote de itens da fonte em uma transação (sync em lotes de ~5.000). */
@@ -256,11 +366,9 @@ export class Store {
       }
       return;
     }
-    // Modo legado: anexa ao NDJSON (sem reescrever o arquivo inteiro a cada lote).
-    const existing = existsSync(this.catalogFile) ? readFileSync(this.catalogFile, 'utf8') : '';
-    const chunk = items.map((item) => JSON.stringify(item)).join('\n');
-    const joined = existing.length > 0 ? `${existing.replace(/\n$/, '')}\n${chunk}\n` : `${chunk}\n`;
-    atomicWrite(this.catalogFile, joined);
+    // Modo legado: anexa o lote ao fim do NDJSON (append puro — o custo por
+    // lote é O(lote), não O(catálogo); o arquivo inteiro nunca é relido).
+    this.appendNdjsonLines(items.map((item) => JSON.stringify(item)));
     this.itemIndex = null;
     void sourceId;
   }
@@ -272,7 +380,18 @@ export class Store {
         .get(sourceId) as { cnt: number } | undefined;
       return row?.cnt ?? 0;
     }
-    return this.loadItems().filter((item) => item.sourceId === sourceId).length;
+    if (!existsSync(this.catalogFile)) return 0;
+    let count = 0;
+    forEachNdjsonLine(this.catalogFile, (line) => {
+      const trimmed = line.trim();
+      if (trimmed.length === 0) return;
+      try {
+        if ((JSON.parse(trimmed) as MediaItem).sourceId === sourceId) count += 1;
+      } catch {
+        // linha corrompida: ignorada (mesma tolerância do loadItems legado)
+      }
+    });
+    return count;
   }
 
   private insertItemsPrepared(items: MediaItem[]): void {
