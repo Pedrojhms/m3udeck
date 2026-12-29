@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { BrowserWindow } from 'electron';
 import type { UpdateCheckResult, UpdateStateChangedEvent } from '@m3udeck/contracts';
 import type { CatalogService } from './catalog.js';
 import { registerIpcHandlers } from './ipc.js';
@@ -17,15 +18,26 @@ import {
  * são injectados — nenhum teste toca a rede nem o Electron real.
  */
 
-// electron mockado para o wiring de ipc.ts (handlers + janela focada).
+// electron mockado para o wiring de ipc.ts (handlers + janelas do broadcast).
 const mock = vi.hoisted(() => {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
-  const sent: Array<{ channel: string; payload: unknown }> = [];
-  const focused = { webContents: { send: (channel: string, payload: unknown): void => { sent.push({ channel, payload }); } } };
+  const sent: Array<{ windowId: number; channel: string; payload: unknown }> = [];
+  const makeWin = (id: number) => ({
+    id,
+    webContents: {
+      send: (channel: string, payload: unknown): void => {
+        sent.push({ windowId: id, channel, payload });
+      },
+    },
+  });
+  const mainWin = makeWin(1);
+  const viewportWin = makeWin(2);
   return {
     handlers,
     sent,
-    focused,
+    mainWin,
+    viewportWin,
+    focused: mainWin,
   };
 });
 
@@ -37,6 +49,7 @@ vi.mock('electron', () => ({
   },
   BrowserWindow: {
     getFocusedWindow: () => mock.focused,
+    getAllWindows: () => [mock.mainWin, mock.viewportWin],
   },
 }));
 
@@ -74,19 +87,26 @@ function releaseFixture(overrides: Record<string, unknown> = {}): Record<string,
 function makeDownloader() {
   const listeners = new Map<string, Array<(payload: never) => void>>();
   const calls: string[] = [];
+  const fire = (event: string, payload: unknown): void => {
+    for (const listener of listeners.get(event) ?? []) {
+      listener(payload as never);
+    }
+  };
   const downloader: UpdateDownloader = {
     autoDownload: true,
+    checkForUpdates: async (): Promise<unknown> => {
+      calls.push('checkForUpdates');
+      return undefined;
+    },
     downloadUpdate: async (): Promise<void> => {
       calls.push('downloadUpdate');
-      for (const listener of listeners.get('progress') ?? []) {
-        listener({ percent: 25 } as never);
-      }
-      for (const listener of listeners.get('progress') ?? []) {
-        listener({ percent: 100 } as never);
-      }
+      fire('download-progress', { percent: 25 });
+      fire('download-progress', { percent: 100 });
+      fire('update-downloaded', undefined);
     },
-    quitAndInstall: (): void => {
-      calls.push('quitAndInstall');
+    quitAndInstall: (isSilent?: boolean, isForceRunAfter?: boolean): void => {
+      // arguments recorded: the contract is quitAndInstall(false, true)
+      calls.push(`quitAndInstall:${String(isSilent)},${String(isForceRunAfter)}`);
     },
     on: (event: string, listener: (payload: never) => void): void => {
       const list = listeners.get(event) ?? [];
@@ -94,7 +114,7 @@ function makeDownloader() {
       listeners.set(event, list);
     },
   };
-  return { downloader, calls };
+  return { downloader, calls, listeners };
 }
 
 function makeService(overrides: Partial<ConstructorParameters<typeof UpdateService>[0]> = {}) {
@@ -258,7 +278,9 @@ describe('UpdateService.install — máquina de estados NSIS', () => {
     await service.install();
 
     expect(downloader.autoDownload).toBe(false);
-    expect(calls).toEqual(['downloadUpdate', 'quitAndInstall']);
+    // checkForUpdates() precede downloadUpdate() — sem ele o electron-updater
+    // real rejeita com "Please check update first".
+    expect(calls).toEqual(['checkForUpdates', 'downloadUpdate', 'quitAndInstall:false,true']);
     const downloading = events.filter((event) => event.status === 'downloading');
     expect(downloading.map((event) => event.progressPercent)).toEqual([0, 25, 100]);
     expect(downloading.every((event) => event.result === null)).toBe(true);
@@ -275,7 +297,12 @@ describe('UpdateService.install — máquina de estados NSIS', () => {
     await service.check();
     await service.install();
     await service.install();
-    expect(calls).toEqual(['downloadUpdate', 'quitAndInstall', 'quitAndInstall']);
+    expect(calls).toEqual([
+      'checkForUpdates',
+      'downloadUpdate',
+      'quitAndInstall:false,true',
+      'quitAndInstall:false,true',
+    ]);
   });
 
   it('erro de download → status error e install rejeita', async () => {
@@ -289,6 +316,51 @@ describe('UpdateService.install — máquina de estados NSIS', () => {
     await expect(service.install()).rejects.toThrow('checksum inválido');
     expect(events[events.length - 1]!.status).toBe('error');
     expect(service.getState().error).toBe('checksum inválido');
+  });
+
+  it('retry após erro: segunda tentativa refaz checkForUpdates → downloadUpdate', async () => {
+    const { impl } = makeFetch(releaseFixture());
+    const { downloader, calls, listeners } = makeDownloader();
+    let attempts = 0;
+    const realDownload = downloader.downloadUpdate;
+    downloader.downloadUpdate = async (): Promise<void> => {
+      attempts += 1;
+      if (attempts === 1) {
+        calls.push('downloadUpdate');
+        throw new Error('rede caiu no meio');
+      }
+      await realDownload.call(downloader);
+    };
+    const { service } = makeService({ mode: 'nsis', fetchImpl: impl, downloader });
+    await service.check();
+    await expect(service.install()).rejects.toThrow('rede caiu no meio');
+    expect(service.getState().status).toBe('error');
+    // a atualização continua disponível: o banner oferece "Tentar novamente"
+    expect(service.getState().updateAvailable).toBe(true);
+    await service.install();
+    expect(calls).toEqual([
+      'checkForUpdates',
+      'downloadUpdate',
+      'checkForUpdates',
+      'downloadUpdate',
+      'quitAndInstall:false,true',
+    ]);
+    expect(service.getState().status).toBe('downloaded');
+    // listeners registrados uma única vez na criação do downloader — o retry
+    // não duplica eventos de progresso nem vaza listener.
+    expect(listeners.get('download-progress')?.length).toBe(1);
+    expect(listeners.get('update-downloaded')?.length).toBe(1);
+    expect(listeners.get('error')?.length).toBe(1);
+  });
+
+  it('erro de check() (updateAvailable false) → install rejeita sem tocar o updater', async () => {
+    const { impl } = makeFetch(null, { error: new Error('rede caiu') });
+    const { downloader, calls } = makeDownloader();
+    const { service } = makeService({ mode: 'nsis', fetchImpl: impl, downloader });
+    await service.check();
+    expect(service.getState().updateAvailable).toBe(false);
+    await expect(service.install()).rejects.toThrow(/nenhuma atualização/);
+    expect(calls).toEqual([]);
   });
 
   it('install sem atualização disponível rejeita', async () => {
@@ -343,7 +415,7 @@ describe('UpdateService.openReleasePage — allowlist GitHub', () => {
 });
 
 describe('wiring IPC — canais iptv:update:*', () => {
-  it('registra os 4 canais, publica estado na janela focada e instala via updater', async () => {
+  it('registra os 4 canais, publica estado em broadcast (pula a viewport) e instala via updater', async () => {
     const { impl } = makeFetch(releaseFixture());
     const { downloader, calls } = makeDownloader();
     const { service } = makeService({ mode: 'nsis', fetchImpl: impl, downloader });
@@ -352,6 +424,7 @@ describe('wiring IPC — canais iptv:update:*', () => {
       catalog: null as unknown as CatalogService,
       player: null as unknown as never,
       update: service,
+      viewport: { getWindow: () => mock.viewportWin as unknown as BrowserWindow },
     });
 
     const check = mock.handlers.get('iptv:update:check');
@@ -367,10 +440,12 @@ describe('wiring IPC — canais iptv:update:*', () => {
     expect(result.status).toBe('available');
     expect(((await getState!({})) as UpdateCheckResult)).toEqual(result);
 
-    // eventos publicados para a janela focada no canal do contrato
+    // eventos publicados em broadcast no canal do contrato — todas as janelas
+    // principais, pulando a janela da viewport (id 2, sem página).
     mock.sent.length = 0;
     await install!({});
-    expect(calls).toEqual(['downloadUpdate', 'quitAndInstall']);
+    expect(calls).toEqual(['checkForUpdates', 'downloadUpdate', 'quitAndInstall:false,true']);
+    expect(mock.sent.every((entry) => entry.windowId === mock.mainWin.id)).toBe(true);
     const statuses = mock.sent.map((entry) => {
       expect(entry.channel).toBe('iptv:update:state-changed');
       return (entry.payload as UpdateStateChangedEvent).status;
@@ -392,6 +467,7 @@ describe('wiring IPC — canais iptv:update:*', () => {
       catalog: null as unknown as CatalogService,
       player: null as unknown as never,
       update: service2,
+      viewport: { getWindow: () => mock.viewportWin as unknown as BrowserWindow },
     });
     await mock.handlers.get('iptv:update:check')!({});
     await mock.handlers.get('iptv:update:open-release')!({});

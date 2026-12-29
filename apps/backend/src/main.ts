@@ -101,7 +101,15 @@ function createServices(): IpcDependencies {
   // PORTABLE_EXECUTABLE_FILE, versão via app.getVersion()); o emitter e os
   // canais iptv:update:* são registrados em ipc.ts quando o serviço é injetado.
   const update = new UpdateService();
-  return { playlists, catalog, player, update };
+  return {
+    playlists,
+    catalog,
+    player,
+    update,
+    // Getter lazy: o broadcast de UPDATE_STATE_CHANGED lê a janela da
+    // viewport no momento do envio (viewportHost é criado aqui em cima).
+    viewport: { getWindow: () => viewportHost?.getWindow() ?? null },
+  };
 }
 
 async function createWindow(services: IpcDependencies): Promise<BrowserWindow> {

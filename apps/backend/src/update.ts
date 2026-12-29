@@ -34,12 +34,18 @@ interface GitHubRelease {
 /**
  * Superfice mínima de `electron-updater.autoUpdater` usada pelo serviço.
  * Mantida estrutural para que os testes injectem um fake sem o pacote real.
+ * `checkForUpdates()` é obrigatório antes de `downloadUpdate()` (sem ela o
+ * electron-updater real rejeita com "Please check update first"); o evento de
+ * progresso é `'download-progress'` (não `'progress'`).
  */
 export interface UpdateDownloader {
   autoDownload: boolean;
+  checkForUpdates(): Promise<unknown>;
   downloadUpdate(): Promise<void>;
-  quitAndInstall(): void;
-  on(event: 'progress', listener: (progress: { percent: number }) => void): void;
+  /** `(isSilent, isForceRunAfter)`: instalador visível + app reabrindo após o update. */
+  quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void;
+  on(event: 'download-progress', listener: (progress: { percent: number }) => void): void;
+  on(event: 'update-downloaded', listener: () => void): void;
   on(event: 'error', listener: (error: Error) => void): void;
 }
 
@@ -159,7 +165,7 @@ export class UpdateService {
     };
   }
 
-  /** Publica o emissor de eventos (wiring IPC: janela focada). */
+  /** Publica o emissor de eventos (wiring IPC: broadcast para todas as janelas principais). */
   setEmitter(emit: (event: UpdateStateChangedEvent) => void): void {
     this.deps.emit = emit;
   }
@@ -258,31 +264,43 @@ export class UpdateService {
   private async runInstall(): Promise<void> {
     if (this.state.status === 'downloaded') {
       const downloader = await this.resolveDownloader();
-      downloader.quitAndInstall();
+      downloader.quitAndInstall(false, true);
       return;
     }
-    if (this.state.status !== 'available') {
+    // Retry: após um erro o install pode reiniciar enquanto a atualização
+    // ainda está disponível (o banner oferece "Tentar novamente").
+    const canInstall =
+      this.state.status === 'available' ||
+      (this.state.status === 'error' && this.state.updateAvailable);
+    if (!canInstall) {
       throw new Error('nenhuma atualização disponível para instalar');
     }
     const downloader = await this.resolveDownloader();
-    downloader.on('progress', (progress) => {
-      const percent = Number.isFinite(progress.percent)
-        ? Math.min(100, Math.max(0, Math.round(progress.percent)))
-        : 0;
-      this.emit({ status: 'downloading', progressPercent: percent, result: null });
-    });
-    downloader.on('error', (error) => {
-      this.failInstall(error);
-    });
-    this.setStatus('downloading', 0, false);
+    this.state = { ...this.state, status: 'downloading', error: null };
+    this.emit({ status: 'downloading', progressPercent: 0, result: null });
     try {
+      // electron-updater real rejeita downloadUpdate() sem checkForUpdates()
+      // prévio ("Please check update first") — a checagem inicial do serviço
+      // usa fetch na GitHub API e não toca o updater.
+      await downloader.checkForUpdates();
       await downloader.downloadUpdate();
-      this.setStatus('downloaded', null, true);
-      downloader.quitAndInstall();
+      // O listener 'update-downloaded' já marca o estado; markDownloaded é
+      // idempotente e cobre updaters que resolvem sem emitir o evento.
+      this.markDownloaded();
+      // (false, true): instalador visível ao usuário e app reabrindo depois;
+      // o quit dispara `before-quit` no main, que dá dispose() no mpv filho.
+      downloader.quitAndInstall(false, true);
     } catch (error) {
       this.failInstall(error);
       throw error;
     }
+  }
+
+  /** Marca o download concluído; idempotente (evento + resolução de promise). */
+  private markDownloaded(): void {
+    if (this.state.status === 'downloaded') return;
+    this.state = { ...this.state, status: 'downloaded', error: null };
+    this.emit({ status: 'downloaded', progressPercent: null, result: this.getState() });
   }
 
   private failInstall(error: unknown): void {
@@ -305,6 +323,20 @@ export class UpdateService {
       this.downloader = autoUpdater as unknown as UpdateDownloader;
     }
     this.downloader.autoDownload = false;
+    // Listeners registrados uma única vez na criação: registrar a cada
+    // install() duplicava eventos de progresso e vazava listener no retry.
+    this.downloader.on('download-progress', (progress) => {
+      const percent = Number.isFinite(progress.percent)
+        ? Math.min(100, Math.max(0, Math.round(progress.percent)))
+        : 0;
+      this.emit({ status: 'downloading', progressPercent: percent, result: null });
+    });
+    this.downloader.on('update-downloaded', () => {
+      this.markDownloaded();
+    });
+    this.downloader.on('error', (error) => {
+      this.failInstall(error);
+    });
     return this.downloader;
   }
 

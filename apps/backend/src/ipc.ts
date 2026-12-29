@@ -23,6 +23,12 @@ export interface IpcDependencies {
    * card T-PKG; sem ele os canais `iptv:update:*` ficam não registrados.
    */
   update?: UpdateService;
+  /**
+   * Viewport do mpv (Marco 5/BUG-AUTOUPD): `UPDATE_STATE_CHANGED` é broadcast
+   * para todas as janelas principais, pulando esta (ela não tem página).
+   * Tipo mínimo — `ElectronViewportHost` satisfaz estruturalmente.
+   */
+  viewport?: { getWindow(): BrowserWindow | null };
 }
 
 // ---------------------------------------------------------------- validação
@@ -159,10 +165,15 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   const update = deps.update;
   if (update !== undefined) {
     update.setEmitter((event) => {
-      BrowserWindow.getFocusedWindow()?.webContents.send(
-        IPC_CHANNELS.UPDATE_STATE_CHANGED,
-        event,
-      );
+      // Broadcast para todas as janelas abertas — a janela focada pode ser
+      // qualquer uma (a viewport do mpv também recebe foco), então enviar só
+      // para a focada perdia o evento nas demais (BUG-AUTOUPD-BE). A janela
+      // da viewport não tem página: é pulada (mesma regra de PLAYER_STATE_CHANGED).
+      const viewportWin = deps.viewport?.getWindow() ?? null;
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (viewportWin !== null && win.id === viewportWin.id) continue;
+        win.webContents.send(IPC_CHANNELS.UPDATE_STATE_CHANGED, event);
+      }
     });
     ipcMain.handle(IPC_CHANNELS.UPDATE_CHECK, () => update.check());
     ipcMain.handle(IPC_CHANNELS.UPDATE_GET_STATE, () => update.getState());
