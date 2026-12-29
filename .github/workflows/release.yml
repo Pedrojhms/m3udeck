@@ -31,6 +31,12 @@ jobs:
       - name: Fetch and verify bundled mpv (SHA-256)
         run: node scripts/release/fetch-mpv.mjs
 
+      - name: Build (backend + frontend + contracts)
+        run: npm run build
+
+      - name: Stage release-app/ for electron-builder
+        run: node scripts/release/stage-app.mjs
+
       - name: Build and publish (electron-builder NSIS + Portable)
         run: npx electron-builder --win --publish always
         env:
