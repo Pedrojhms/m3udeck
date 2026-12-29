@@ -292,4 +292,90 @@ describe('migração v0 → v1 (banco antigo na versão anterior)', () => {
     expect(store.queryCatalog({ search: 'novo', limit: 10, offset: 0 }).total).toBe(1);
     expect(store.queryCatalog({ search: 'antigo', limit: 10, offset: 0 }).total).toBe(1);
   });
+
+  it('estado interrompido: tabela+triggers FTS sem rebuild sobre banco v0 é reparado na migração', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'iptv-fts-int-'));
+    dirs.push(dir);
+    makeLegacyDb(dir, [
+      item('old1', 's1', 'Canal HBO 2', {
+        groupTitle: 'Filmes',
+        tvgName: 'HBO HD',
+        tvgId: 'hbo.id',
+      }),
+      item('old2', 's1', 'Cultura', { groupTitle: 'Notícias' }),
+    ]);
+    // Simula um boot antigo que gravou colunas + tabela + triggers mas foi
+    // morto antes do rebuild: user_version fica 0 e items_fts nasce vazio.
+    const db = new DatabaseSync(path.join(dir, 'catalog.sqlite'));
+    try {
+      db.exec(
+        `ALTER TABLE items ADD COLUMN tvg_name TEXT NOT NULL DEFAULT '';
+         ALTER TABLE items ADD COLUMN tvg_id TEXT NOT NULL DEFAULT '';
+         CREATE VIRTUAL TABLE items_fts USING fts5(
+           title, group_title, tvg_name, tvg_id,
+           content='items', content_rowid='rowid',
+           tokenize='unicode61 remove_diacritics 2'
+         );
+         CREATE TRIGGER items_fts_ai AFTER INSERT ON items BEGIN
+           INSERT INTO items_fts(rowid, title, group_title, tvg_name, tvg_id)
+           VALUES (new.rowid, new.title, new.group_title, new.tvg_name, new.tvg_id);
+         END;`,
+      );
+    } finally {
+      db.close();
+    }
+
+    const store = new Store(dir);
+    stores.push(store);
+    // A migração repara: o rebuild repõe o índice e a busca volta a funcionar.
+    expect(store.queryCatalog({ search: 'hbo', limit: 10, offset: 0 }).total).toBe(1);
+    expect(store.queryCatalog({ search: 'cultura', limit: 10, offset: 0 }).total).toBe(1);
+    const version = pragma(dir, 'PRAGMA user_version')[0] as { user_version: number };
+    expect(version.user_version).toBe(1);
+  });
+
+  it('crash no meio da migração transacional não deixa estado parcial (rollback e refaz no boot seguinte)', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'iptv-fts-crash-'));
+    dirs.push(dir);
+    makeLegacyDb(dir, [item('old1', 's1', 'Canal HBO 2', { tvgName: 'HBO HD', tvgId: 'hbo.id' })]);
+    // Boot1: inicia a migração numa transação e é morto antes do COMMIT
+    // (simula crash no meio do rebuild). Fechar sem COMMIT desfaz tudo.
+    const db = new DatabaseSync(path.join(dir, 'catalog.sqlite'));
+    try {
+      db.exec('BEGIN');
+      db.exec(`ALTER TABLE items ADD COLUMN tvg_name TEXT NOT NULL DEFAULT ''`);
+      db.exec(`ALTER TABLE items ADD COLUMN tvg_id TEXT NOT NULL DEFAULT ''`);
+      db.exec(
+        `UPDATE items SET
+           tvg_name = COALESCE(json_extract(payload_json, '$.tvgName'), ''),
+           tvg_id = COALESCE(json_extract(payload_json, '$.tvgId'), '')`,
+      );
+      db.exec(
+        `CREATE VIRTUAL TABLE items_fts USING fts5(
+           title, group_title, tvg_name, tvg_id,
+           content='items', content_rowid='rowid',
+           tokenize='unicode61 remove_diacritics 2'
+         )`,
+      );
+      // crash aqui: nada é commitado.
+    } finally {
+      db.close(); // rollback da transação aberta
+    }
+    // Estado pós-crash: nada da migração sobreviveu.
+    const columns = pragma(dir, 'PRAGMA table_info(items)') as { name: string }[];
+    const names = new Set(columns.map((column) => column.name));
+    expect(names.has('tvg_name')).toBe(false);
+    const ftsTable = pragma(
+      dir,
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'items_fts'`,
+    );
+    expect(ftsTable).toHaveLength(0);
+
+    // Boot2: a migração refaz do zero e a busca funciona.
+    const store = new Store(dir);
+    stores.push(store);
+    expect(store.queryCatalog({ search: 'hbo', limit: 10, offset: 0 }).total).toBe(1);
+    const version = pragma(dir, 'PRAGMA user_version')[0] as { user_version: number };
+    expect(version.user_version).toBe(1);
+  });
 });

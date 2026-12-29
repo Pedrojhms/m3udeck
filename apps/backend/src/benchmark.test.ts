@@ -131,11 +131,12 @@ describe.runIf(RUN_BENCH || !process.env.CI)('benchmark 300.000 itens', () => {
       // Margem generosa para máquinas lentas; o objetivo é provar escala, não microtimming.
       // Metas do card: 1ª página por categoria < 200 ms; offset profundo < 500 ms.
       // Busca 300k: teto ~300 ms para as formas do critério de aceite M5-F
-      // (termo único e termo + categoria) — antes 5000 ms com o full-scan LIKE.
-      // A forma pesada (grupo: 100k correspondências, count + ordenação de 100k
-      // chaves) tem orçamento próprio; o LIKE antigo gastava ~5 s nela.
-      // CI (windows-latest) é ~8x mais lento que a máquina de dev: orçamento
-      // dedicado.
+      // (termo específico, busca+categoria, busca+grupo) — antes 5000 ms com o
+      // full-scan LIKE. Isenção registrada pelo tech-lead (rodada 1 da revisão):
+      // termo único genérico com >50k correspondências (ex.: 'esportes', 'c',
+      // 'canal') tem orçamento próprio ≤2000 ms (medido 1404 ms pelo reviewer);
+      // o teto ~300 ms segue valendo para as formas do critério de aceite.
+      // CI (windows-latest) é ~8x mais lento que a máquina de dev: orçamento dedicado.
       const syncBudget = process.env.CI ? 300_000 : 120_000;
       const searchBudget = process.env.CI ? 2_400 : 300;
       const searchGroupBudget = process.env.CI ? 16_000 : 2_000;

@@ -267,30 +267,65 @@ export class Store {
     this.ensureFts();
   }
 
-  /** v0 → v1: colunas dedicadas tvg_name/tvg_id + backfill do payload_json (idempotente). */
+  /**
+   * v0 → v1: colunas dedicadas tvg_name/tvg_id + backfill do payload_json +
+   * índice FTS5 (tabela, triggers e rebuild). Tudo numa transação única: um
+   * crash no meio do rebuild (segundos em 300k+ linhas) desfaz a migração
+   * inteira — no boot seguinte o user_version ainda é 0 e o processo recomeça
+   * do zero, então items_fts nunca fica vazio para sempre. Idempotente: os
+   * guards de coluna e os IF NOT EXISTS toleram um estado parcialmente
+   * aplicado (ex.: tabela+triggers gravados por um build antigo sem a
+   * transação) — o rebuild sempre roda na migração e repara esse caso.
+   */
   private migrateFromV0(): void {
     const db = this.db!;
-    const columns = db.prepare('PRAGMA table_info(items)').all() as { name: string }[];
-    const names = new Set(columns.map((column) => column.name));
-    if (!names.has('tvg_name')) {
-      db.exec(`ALTER TABLE items ADD COLUMN tvg_name TEXT NOT NULL DEFAULT ''`);
+    const hasFts5 = this.fts5Available();
+    db.exec('BEGIN');
+    try {
+      const columns = db.prepare('PRAGMA table_info(items)').all() as { name: string }[];
+      const names = new Set(columns.map((column) => column.name));
+      if (!names.has('tvg_name')) {
+        db.exec(`ALTER TABLE items ADD COLUMN tvg_name TEXT NOT NULL DEFAULT ''`);
+      }
+      if (!names.has('tvg_id')) {
+        db.exec(`ALTER TABLE items ADD COLUMN tvg_id TEXT NOT NULL DEFAULT ''`);
+      }
+      db.exec(
+        `UPDATE items SET
+           tvg_name = COALESCE(json_extract(payload_json, '$.tvgName'), ''),
+           tvg_id = COALESCE(json_extract(payload_json, '$.tvgId'), '')`,
+      );
+      if (hasFts5) {
+        db.exec(FTS_SCHEMA);
+        db.exec(FTS_TRIGGERS);
+        db.exec(`INSERT INTO items_fts(items_fts) VALUES ('rebuild')`);
+      }
+      db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
     }
-    if (!names.has('tvg_id')) {
-      db.exec(`ALTER TABLE items ADD COLUMN tvg_id TEXT NOT NULL DEFAULT ''`);
+  }
+
+  /** Sonda se o SQLite embarcado tem FTS5 (cria e derruba uma tabela virtual temporária). */
+  private fts5Available(): boolean {
+    try {
+      this.db!.exec(`CREATE VIRTUAL TABLE temp.fts5_probe USING fts5(probe)`);
+      this.db!.exec('DROP TABLE temp.fts5_probe');
+      return true;
+    } catch {
+      return false;
     }
-    db.exec(
-      `UPDATE items SET
-         tvg_name = COALESCE(json_extract(payload_json, '$.tvgName'), ''),
-         tvg_id = COALESCE(json_extract(payload_json, '$.tvgId'), '')`,
-    );
-    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
 
   /**
-   * Cria items_fts + triggers quando faltam. O 'rebuild' repõe o índice a
-   * partir do conteúdo sempre que a tabela ou os triggers foram criados agora
-   * (bancos existentes migrados; também cobre crash entre criação e rebuild).
-   * SQLite sem FTS5 deixa ftsEnabled false — busca segue no caminho LIKE.
+   * Garante items_fts + triggers num banco já em SCHEMA_VERSION (cria o que
+   * faltar e reconstrói o índice quando a tabela ou os triggers foram criados
+   * agora). A migração v0→v1 já traz tabela+triggers+rebuild na própria
+   * transação; este caminho cobre bancos v1 que nasceram sem FTS5 e o ganham
+   * depois, ou a tabela perdida. SQLite sem FTS5 deixa ftsEnabled false —
+   * busca segue no caminho LIKE.
    */
   private ensureFts(): void {
     const db = this.db!;
@@ -596,7 +631,7 @@ export class Store {
       // Fallback NDJSON: filtra/conta em streaming (queryCatalogLegacy).
       return this.queryCatalogLegacy(filter);
     }
-    const { whereSql, params, useFts } = this.buildCatalogWhere(filter);
+    const { whereSql, params, useFts, ftsOnly } = this.buildCatalogWhere(filter);
     const favorites = filter.favorites ?? new Set<string>();
     const history = filter.history ?? new Map<string, HistoryRecord>();
 
@@ -611,9 +646,11 @@ export class Store {
       joinSql += ' INNER JOIN tmp_history h ON h.id = i.id';
     }
 
-    const countRow = this.db
-      .prepare(`SELECT COUNT(*) AS cnt FROM items i${joinSql} WHERE ${whereSql}`)
-      .get(...params) as { cnt: number } | undefined;
+    // Busca FTS sem outros filtros: COUNT direto no índice (sem join a items).
+    const countSql = ftsOnly
+      ? 'SELECT COUNT(*) AS cnt FROM items_fts WHERE items_fts MATCH ?'
+      : `SELECT COUNT(*) AS cnt FROM items i${joinSql} WHERE ${whereSql}`;
+    const countRow = this.db.prepare(countSql).get(...params) as { cnt: number } | undefined;
     const total = countRow?.cnt ?? 0;
 
     const orderBy = useHistoryJoin
@@ -699,7 +736,7 @@ export class Store {
 
   private buildCatalogWhere(
     filter: CatalogQueryFilter,
-  ): { whereSql: string; params: (string | number)[]; useFts: boolean } {
+  ): { whereSql: string; params: (string | number)[]; useFts: boolean; ftsOnly: boolean } {
     const conditions: string[] = [];
     const params: (string | number)[] = [];
     let useFts = false;
@@ -764,7 +801,11 @@ export class Store {
       params.push(...filter.excludeSourceIds);
     }
     const whereSql = conditions.length > 0 ? conditions.join(' AND ') : '1';
-    return { whereSql, params, useFts };
+    // Busca FTS como único filtro: o COUNT roda direto no índice FTS (sem join
+    // de volta a items) — evita contar por join nas formas de alta cardinalidade
+    // (>50k correspondências, ex.: 'esportes'/'c'/'canal').
+    const ftsOnly = useFts && conditions.length === 1 && filter.recentOnly !== true;
+    return { whereSql, params, useFts, ftsOnly };
   }
 
   private ensureHistoryTable(history: ReadonlyMap<string, HistoryRecord>): void {
