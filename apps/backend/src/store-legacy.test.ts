@@ -20,6 +20,18 @@ let dir: string;
 let store: Store;
 let catalog: CatalogService;
 
+/** gc() dos workers (--expose-gc via vitest.config.ts): medição de heap determinística. */
+function gcNow(): void {
+  const gc = (globalThis as { gc?: () => void }).gc;
+  if (gc === undefined) throw new Error('gc indisponível: rode com --expose-gc (vitest.config.ts)');
+  gc();
+}
+
+function heapDeltaMB(before: number): number {
+  gcNow();
+  return Math.round((process.memoryUsage().heapUsed - before) / 1024 / 1024);
+}
+
 function buildPlaylist(count: number, urlPrefix: string): string {
   const lines: string[] = ['#EXTM3U'];
   for (let i = 0; i < count; i += 1) {
@@ -103,6 +115,7 @@ describe('store legado (NDJSON, node:sqlite indisponível)', () => {
       const result = await sync.syncSource(source);
       expect(result.parsedCount).toBe(PER_SOURCE * 2);
 
+      gcNow();
       const heapBefore = process.memoryUsage().heapUsed;
 
       const page = catalog.query({ limit: 5 });
@@ -115,10 +128,16 @@ describe('store legado (NDJSON, node:sqlite indisponível)', () => {
       expect(filtered.total).toBe(Math.floor((PER_SOURCE * 2) / 3));
       expect(filtered.items).toHaveLength(50);
 
-      const deltaMB = Math.round((process.memoryUsage().heapUsed - heapBefore) / 1024 / 1024);
+      // listGroups legado também agrega em streaming (3 grupos, sem load completo).
+      const groups = catalog.listGroups();
+      expect(groups).toHaveLength(3);
+      expect(groups.reduce((sum, group) => sum + group.count, 0)).toBe(PER_SOURCE * 2);
+
+      const deltaMB = heapDeltaMB(heapBefore);
       console.log(JSON.stringify({ test: 'legacy-favorite-query-100k', heapDeltaMB: deltaMB }));
 
-      expect(deltaMB).toBeLessThan(96);
+      // Sem loadItems() por operação: o heap não cresce na ordem do catálogo.
+      expect(deltaMB).toBeLessThan(48);
     },
     180_000,
   );

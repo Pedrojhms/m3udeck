@@ -14,6 +14,13 @@ let dir: string;
 let store: Store;
 let catalog: CatalogService;
 
+/** gc() dos workers (--expose-gc via vitest.config.ts): medição de heap determinística. */
+function gcNow(): void {
+  const gc = (globalThis as { gc?: () => void }).gc;
+  if (gc === undefined) throw new Error('gc indisponível: rode com --expose-gc (vitest.config.ts)');
+  gc();
+}
+
 function buildPlaylist(count: number, urlPrefix: string): string {
   const lines: string[] = ['#EXTM3U'];
   for (let i = 0; i < count; i += 1) {
@@ -40,6 +47,7 @@ function makeSource(id: string, file: string): PlaylistSource {
 }
 
 function heapDeltaMB(before: number): number {
+  gcNow();
   return Math.round((process.memoryUsage().heapUsed - before) / 1024 / 1024);
 }
 

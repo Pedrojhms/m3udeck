@@ -56,6 +56,9 @@ describe('smoke playlist real channels/Canais.m3u8', () => {
       expect(result.warningsCount).toBe(0);
       expect(live + series + movie).toBe(result.parsedCount);
 
+      // Primeiro sync isolado: heap não pode crescer na ordem do arquivo (76 MB).
+      expect(heapAfter - heapBefore).toBeLessThan(256 * 1024 * 1024);
+
       // Segunda fonte (reprodução do card t_c2380720: OOM determinístico no
       // segundo sync com o ndjson antigo). Sintética: 50.000 entradas.
       const secondFile = path.join(dir, 'segunda.m3u');

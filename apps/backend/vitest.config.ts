@@ -27,5 +27,9 @@ export default defineConfig({
     environment: 'node',
     include: ['src/**/*.test.ts'],
     testTimeout: 20000,
+    // --expose-gc nos workers: as asserções de heap dos testes de escala
+    // (card t_c2380720) fazem gc() antes de medir, ficando determinísticas
+    // em vez de depender de GC tardio. (Vitest 4+: execArgv é top-level em test.)
+    execArgv: ['--expose-gc'],
   },
 });

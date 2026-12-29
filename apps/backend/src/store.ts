@@ -8,6 +8,7 @@ import {
   readSync,
   renameSync,
   statSync,
+  unlinkSync,
   writeFileSync,
   writeSync,
 } from 'node:fs';
@@ -24,7 +25,8 @@ import type {
 /**
  * `node:sqlite` nativo (Node 22.5+ / Electron 45). Validado no bootstrap em
  * `main.ts`; quando indisponível, o Store cai no modo NDJSON legado (mesma
- * API, escrita integral do arquivo) — fallback documentado no handoff M3.
+ * API, leitura/escrita em streaming por linhas) — fallback documentado no
+ * handoff M3.
  */
 let sqliteModule: typeof import('node:sqlite') | null = null;
 try {
@@ -102,7 +104,7 @@ function forEachNdjsonLine(file: string, onLine: (line: string) => void): void {
   }
 }
 
-/** Acumula linhas e as grava em blocos (~1 MB) para evitar syscall por linha. */
+/** Acumula linhas e as grava em blocos (~1 MB) para evitar syscall por linha. `pendingBytes` soma unidades UTF-16 (aproximação de bytes, não medida exata). */
 class LineBatchWriter {
   private pending: string[] = [];
   private pendingBytes = 0;
@@ -161,8 +163,6 @@ export class Store {
   private readonly historyFile: string;
   private readonly settingsFile: string;
   private readonly db: DatabaseSync | null;
-  /** Índice lazy do catálogo por id no modo NDJSON legado. */
-  private itemIndex: Map<string, MediaItem> | null = null;
 
   constructor(dir: string) {
     this.dir = dir;
@@ -209,8 +209,10 @@ export class Store {
 
   /**
    * Reescreve o NDJSON legado mantendo apenas as linhas de outras fontes (ou
-   * todas, quando `keepSourceId` é null) e anexando `extra` ao fim. Streaming
-   * por linhas com buffer fixo: memória O(buffer), não O(catálogo).
+   * todas, quando `keepSourceId` é null — ramo defensivo, hoje sem chamador) e
+   * anexando `extra` ao fim. Streaming por linhas com buffer fixo: memória
+   * O(buffer), não O(catálogo). Em erro, o `.tmp` é removido e o arquivo
+   * original permanece intacto.
    */
   private rewriteNdjson(keepSourceId: string | null, extra: readonly MediaItem[] = []): void {
     const tmp = `${this.catalogFile}.${process.pid}.${Date.now()}.tmp`;
@@ -235,12 +237,22 @@ export class Store {
         });
       }
       for (const item of extra) writer.write(JSON.stringify(item));
-    } finally {
       writer.close();
       closeSync(fd);
+    } catch (error) {
+      try {
+        closeSync(fd);
+      } catch {
+        // fd pode já ter sido fechado
+      }
+      try {
+        unlinkSync(tmp);
+      } catch {
+        // tmp pode não existir
+      }
+      throw error;
     }
     renameSync(tmp, this.catalogFile);
-    this.itemIndex = null;
   }
 
   /** Anexa linhas ao fim do NDJSON legado, garantindo o separador de linha anterior. */
@@ -292,8 +304,8 @@ export class Store {
   }
 
   /**
-   * Lookup indexado por id (ADR-002): no SQLite é SELECT pela PK; no modo
-   * legado usa índice lazy do catálogo.
+   * Lookup por id (ADR-002): no SQLite é SELECT pela PK; no modo legado é
+   * varredura streaming (memória O(linha), nunca o catálogo inteiro).
    */
   findItemById(itemId: string): MediaItem | undefined {
     if (this.db !== null) {
@@ -307,10 +319,20 @@ export class Store {
         return undefined;
       }
     }
-    if (this.itemIndex === null) {
-      this.itemIndex = new Map(this.loadItems().map((item) => [item.id, item]));
-    }
-    return this.itemIndex.get(itemId);
+    if (!existsSync(this.catalogFile)) return undefined;
+    let found: MediaItem | undefined;
+    forEachNdjsonLine(this.catalogFile, (line) => {
+      if (found !== undefined) return;
+      const trimmed = line.trim();
+      if (trimmed.length === 0) return;
+      try {
+        const item = JSON.parse(trimmed) as MediaItem;
+        if (item.id === itemId) found = item;
+      } catch {
+        // linha corrompida: ignorada (mesma tolerância do loadItems legado)
+      }
+    });
+    return found;
   }
 
   /** Substitui todos os itens de uma fonte (re-sincronização). IDs determinísticos preservam favoritos/histórico. */
@@ -369,7 +391,6 @@ export class Store {
     // Modo legado: anexa o lote ao fim do NDJSON (append puro — o custo por
     // lote é O(lote), não O(catálogo); o arquivo inteiro nunca é relido).
     this.appendNdjsonLines(items.map((item) => JSON.stringify(item)));
-    this.itemIndex = null;
     void sourceId;
   }
 
@@ -443,7 +464,7 @@ export class Store {
    */
   queryCatalog(filter: CatalogQueryFilter): { items: MediaItem[]; total: number } {
     if (this.db === null) {
-      // Fallback NDJSON: materializa e filtra em memória (comportamento legado).
+      // Fallback NDJSON: filtra/conta em streaming (queryCatalogLegacy).
       return this.queryCatalogLegacy(filter);
     }
     const { whereSql, params } = this.buildCatalogWhere(filter);
@@ -615,69 +636,136 @@ export class Store {
 
   // ------------------------------------------------- fallback NDJSON legado
 
+  /**
+   * Consulta paginada do legado em duas passagens de streaming: a primeira
+   * filtra e conta guardando só a chave de ordenação de cada correspondência
+   * (id, título e timestamp do histórico em recentOnly); a segunda
+   * materializa somente a página (janela offset+limit). Memória
+   * O(chaves correspondentes + página), nunca o catálogo inteiro.
+   */
   private queryCatalogLegacy(filter: CatalogQueryFilter): { items: MediaItem[]; total: number } {
     const favorites = filter.favorites ?? new Set<string>();
     const history = filter.history ?? new Map<string, HistoryRecord>();
     const disabled = new Set(filter.excludeSourceIds ?? []);
-    let items = this.loadItems().filter((item) => !disabled.has(item.sourceId));
+    const search =
+      filter.search !== undefined && filter.search.trim().length > 0
+        ? filter.search.trim().toLowerCase()
+        : undefined;
+    const group = filter.groupTitle?.toLowerCase();
+    const recentOnly = filter.recentOnly === true;
 
-    if (filter.category !== undefined) items = items.filter((item) => item.category === filter.category);
-    if (filter.sourceId !== undefined) items = items.filter((item) => item.sourceId === filter.sourceId);
-    if (filter.groupTitle !== undefined) {
-      const group = filter.groupTitle.toLowerCase();
-      items = items.filter(
-        (item) =>
-          item.groupTitle.toLowerCase() === group ||
-          (group === '(sem grupo)' && item.groupTitle.length === 0),
-      );
+    // Passagem 1: filtra e conta em streaming, guardando apenas a chave de
+    // ordenação de cada correspondência (id, título e, em recentOnly, o
+    // timestamp do histórico). Itens completos nunca são materializados.
+    const matches: { id: string; title: string; watchedAt?: string }[] = [];
+    if (existsSync(this.catalogFile)) {
+      forEachNdjsonLine(this.catalogFile, (line) => {
+        const trimmed = line.trim();
+        if (trimmed.length === 0) return;
+        let item: MediaItem;
+        try {
+          item = JSON.parse(trimmed) as MediaItem;
+        } catch {
+          return; // linha corrompida: ignorada
+        }
+        if (disabled.has(item.sourceId)) return;
+        if (filter.category !== undefined && item.category !== filter.category) return;
+        if (filter.sourceId !== undefined && item.sourceId !== filter.sourceId) return;
+        if (group !== undefined) {
+          const itemGroup = item.groupTitle.toLowerCase();
+          if (itemGroup !== group && !(group === '(sem grupo)' && item.groupTitle.length === 0)) {
+            return;
+          }
+        }
+        if (search !== undefined) {
+          const hit =
+            item.title.toLowerCase().includes(search) ||
+            item.groupTitle.toLowerCase().includes(search) ||
+            (item.tvgName !== undefined && item.tvgName.toLowerCase().includes(search)) ||
+            (item.tvgId !== undefined && item.tvgId.toLowerCase().includes(search));
+          if (!hit) return;
+        }
+        if (filter.favoritesOnly === true && !favorites.has(item.id)) return;
+        const record = recentOnly ? history.get(item.id) : undefined;
+        if (recentOnly && record === undefined) return;
+        matches.push(
+          record === undefined
+            ? { id: item.id, title: item.title }
+            : { id: item.id, title: item.title, watchedAt: record.lastWatchedAt },
+        );
+      });
     }
-    if (filter.search !== undefined && filter.search.trim().length > 0) {
-      const needle = filter.search.trim().toLowerCase();
-      items = items.filter(
-        (item) =>
-          item.title.toLowerCase().includes(needle) ||
-          item.groupTitle.toLowerCase().includes(needle) ||
-          (item.tvgName !== undefined && item.tvgName.toLowerCase().includes(needle)) ||
-          (item.tvgId !== undefined && item.tvgId.toLowerCase().includes(needle)),
-      );
-    }
-    if (filter.favoritesOnly === true) items = items.filter((item) => favorites.has(item.id));
-    if (filter.recentOnly === true) {
-      items = items
-        .filter((item) => history.has(item.id))
-        .sort((a, b) => {
-          const ah = history.get(a.id)!.lastWatchedAt;
-          const bh = history.get(b.id)!.lastWatchedAt;
-          return bh > ah ? 1 : bh < ah ? -1 : 0;
-        });
+
+    const total = matches.length;
+    if (total === 0) return { items: [], total: 0 };
+
+    if (recentOnly) {
+      matches.sort((a, b) => {
+        const ah = a.watchedAt!;
+        const bh = b.watchedAt!;
+        return bh > ah ? 1 : bh < ah ? -1 : 0;
+      });
     } else {
-      items = items.sort((a, b) => a.title.localeCompare(b.title, 'pt'));
+      matches.sort((a, b) => a.title.localeCompare(b.title, 'pt'));
     }
 
-    const total = items.length;
-    const page = items.slice(filter.offset, filter.offset + filter.limit).map((item) => {
+    // Passagem 2: materializa somente a página (janela offset+limit), na ordem
+    // ordenada, relendo o NDJSON em streaming e reparseando só os ids da janela.
+    const window = matches.slice(filter.offset, filter.offset + filter.limit);
+    const byId = new Map<string, MediaItem>();
+    if (window.length > 0 && existsSync(this.catalogFile)) {
+      const wanted = new Set(window.map((match) => match.id));
+      forEachNdjsonLine(this.catalogFile, (line) => {
+        const trimmed = line.trim();
+        if (trimmed.length === 0) return;
+        try {
+          const item = JSON.parse(trimmed) as MediaItem;
+          if (wanted.has(item.id)) byId.set(item.id, item);
+        } catch {
+          // linha corrompida: ignorada
+        }
+      });
+    }
+
+    const items: MediaItem[] = [];
+    for (const match of window) {
+      const item = byId.get(match.id);
+      if (item === undefined) continue;
       const merged: MediaItem = { ...item, isFavorite: favorites.has(item.id) };
       const record = history.get(item.id);
       if (record !== undefined) {
         merged.lastWatchedAt = record.lastWatchedAt;
         if (record.lastPositionSec !== undefined) merged.lastPositionSec = record.lastPositionSec;
       }
-      return merged;
-    });
-    return { items: page, total };
+      items.push(merged);
+    }
+    return { items, total };
   }
 
+  /**
+   * Agrupamento em streaming: memória O(nº de grupos), nunca o catálogo
+   * inteiro (antes materializava via loadItems()).
+   */
   private listGroupsLegacy(
     category?: string,
     sourceId?: string,
     excludeSourceIds?: readonly string[],
   ): GroupSummary[] {
     const disabled = new Set(excludeSourceIds ?? []);
-    let items = this.loadItems().filter((item) => !disabled.has(item.sourceId));
-    if (category !== undefined) items = items.filter((item) => item.category === category);
-    if (sourceId !== undefined) items = items.filter((item) => item.sourceId === sourceId);
     const groups = new Map<string, GroupSummary>();
-    for (const item of items) {
+    if (!existsSync(this.catalogFile)) return [];
+    forEachNdjsonLine(this.catalogFile, (line) => {
+      const trimmed = line.trim();
+      if (trimmed.length === 0) return;
+      let item: MediaItem;
+      try {
+        item = JSON.parse(trimmed) as MediaItem;
+      } catch {
+        return; // linha corrompida: ignorada
+      }
+      if (disabled.has(item.sourceId)) return;
+      if (category !== undefined && item.category !== category) return;
+      if (sourceId !== undefined && item.sourceId !== sourceId) return;
       const name = item.groupTitle.length > 0 ? item.groupTitle : '(Sem grupo)';
       const key = `${name}\u0000${item.category}`;
       const existing = groups.get(key);
@@ -686,7 +774,7 @@ export class Store {
       } else {
         groups.set(key, { name, category: item.category, count: 1 });
       }
-    }
+    });
     return [...groups.values()].sort(
       (a, b) => b.count - a.count || a.name.localeCompare(b.name, 'pt'),
     );
