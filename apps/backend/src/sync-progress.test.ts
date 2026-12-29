@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, type PlaylistSyncProgress, type PlaylistSource } from '@iptv/contracts';
 import type { CatalogService } from './catalog.js';
@@ -175,6 +176,81 @@ describe('SyncService — progresso em fases download/parse/persist', () => {
     for (const event of downloads) expect(event.totalBytes).toBeUndefined();
     const lastDownload = downloads[downloads.length - 1]!;
     expect(lastDownload.receivedBytes).toBe(BODY_BYTES);
+  });
+
+  it('servidor gzip com Content-Length: totalBytes indefinido (fetch descomprime o corpo)', async () => {
+    const isolated = makeIsolatedStore();
+    const sync = new SyncService(isolated);
+    const compressed = gzipSync(Buffer.from(BODY, 'utf8'));
+    const server = createServer((_req, res) => {
+      // content-length permanece com o tamanho COMPRIMIDO; o fetch manda
+      // accept-encoding e descomprime o corpo — receivedBytes soma bytes
+      // descomprimidos, então totalBytes não pode ser o length cru.
+      res.writeHead(200, {
+        'content-type': 'text/plain; charset=utf-8',
+        'content-encoding': 'gzip',
+        'content-length': String(compressed.byteLength),
+      });
+      res.end(compressed);
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('sem porta');
+
+    const source = baseSource({ location: `http://127.0.0.1:${address.port}/gzip.m3u` });
+    isolated.saveSources([source]);
+    const events: PlaylistSyncProgress[] = [];
+    const result = await sync.syncSource(source, {
+      onProgress: (progress) => events.push(progress),
+    });
+
+    expect(result.parsedCount).toBe(2);
+    const downloads = events.filter((e) => e.phase === 'download');
+    expect(downloads.length).toBeGreaterThanOrEqual(1);
+    // Sob compressão o total é indeterminado (barra indeterminada no renderer).
+    for (const event of downloads) expect(event.totalBytes).toBeUndefined();
+    const lastDownload = downloads[downloads.length - 1]!;
+    // receivedBytes conta o corpo DESCOMPRIMIDO, nunca excedendo o real.
+    expect(lastDownload.receivedBytes).toBe(BODY_BYTES);
+    expect(compressed.byteLength).toBeLessThan(BODY_BYTES);
+  });
+
+  it('parse incremental: fixture de 2500 itens emite 1000, 2000 e final exato em ordem crescente', async () => {
+    const isolated = makeIsolatedStore();
+    const sync = new SyncService(isolated);
+    const lines = ['#EXTM3U'];
+    for (let i = 0; i < 2500; i += 1) {
+      lines.push(`#EXTINF:-1 group-title="Canais",Canal ${i}`);
+      lines.push(`https://stream.example/c${i}.m3u8`);
+    }
+    const largeBody = lines.join('\n');
+    const largeBytes = Buffer.byteLength(largeBody, 'utf8');
+    const server = createServer((_req, res) => {
+      res.writeHead(200, {
+        'content-type': 'text/plain; charset=utf-8',
+        'content-length': String(largeBytes),
+      });
+      res.end(largeBody);
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('sem porta');
+
+    const source = baseSource({ location: `http://127.0.0.1:${address.port}/large.m3u` });
+    isolated.saveSources([source]);
+    const events: PlaylistSyncProgress[] = [];
+    const result = await sync.syncSource(source, {
+      onProgress: (progress) => events.push(progress),
+    });
+
+    expect(result.parsedCount).toBe(2500);
+    const parses = events.filter((e) => e.phase === 'parse');
+    // Ramo do intervalo (a cada 1000 itens aceitos) + valor final exato, em
+    // ordem crescente e sem duplicar no múltiplo exato do intervalo.
+    expect(parses.map((e) => e.parsedCount)).toEqual([1000, 2000, 2500]);
+    for (const event of parses) expect(event.sourceId).toBe(source.id);
   });
 
   it('arquivo local não emite download; parse final exato e persist único', async () => {

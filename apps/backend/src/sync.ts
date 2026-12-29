@@ -75,6 +75,7 @@ export class SyncService {
       let duplicatesCount = 0;
       let warningsCount = 0;
       let itemCount = 0;
+      let lastParseEmitted = 0;
 
       this.store.beginSourceReplace(source.id);
       let batch: MediaItem[] = [];
@@ -130,6 +131,7 @@ export class SyncService {
           batch.push(item);
           itemCount += 1;
           if (itemCount % PARSE_PROGRESS_INTERVAL === 0) {
+            lastParseEmitted = itemCount;
             options.onProgress?.({
               sourceId: source.id,
               phase: 'parse',
@@ -142,8 +144,14 @@ export class SyncService {
           }
         }
         warningsCount = stats?.warningsCount ?? 0;
-        // Progresso final do parse (valor exato) e entrada na fase de persistência.
-        options.onProgress?.({ sourceId: source.id, phase: 'parse', parsedCount: itemCount });
+        // Progresso final do parse (valor exato) e entrada na fase de
+        // persistência. O final é suprimido quando o último item aceito já
+        // caiu num múltiplo do intervalo — senão o evento duplicaria no
+        // múltiplo exato. Playlist vazia emite o parse 0 (comportamento
+        // anterior preservado).
+        if (itemCount === 0 || lastParseEmitted !== itemCount) {
+          options.onProgress?.({ sourceId: source.id, phase: 'parse', parsedCount: itemCount });
+        }
         options.onProgress?.({ sourceId: source.id, phase: 'persist' });
         if (batch.length > 0) {
           this.store.insertItemsBatch(source.id, batch);
@@ -234,12 +242,20 @@ export class SyncService {
         throw new Error(`Falha no download (${response.status} ${response.statusText}): ${location}`);
       }
       const out = createWriteStream(tempFile);
-      // Total conhecido apenas quando o servidor anuncia Content-Length; caso
-      // contrário `totalBytes` fica indefinido (o renderer lida com optional).
+      // Total conhecido apenas quando o servidor anuncia Content-Length E o
+      // corpo não está comprimido: o fetch manda accept-encoding e
+      // descomprime o corpo, mas o content-length permanece com o tamanho
+      // COMPRIMIDO — informá-lo como totalBytes faria receivedBytes
+      // (descomprimido) exceder o total (~9,5× no reproduce gzip). Sob
+      // compressão totalBytes fica undefined (barra indeterminada).
+      const contentEncoding = response.headers.get('content-encoding');
+      const uncompressed = contentEncoding === null || contentEncoding === 'identity';
       const contentLength = response.headers.get('content-length');
       const parsedLength = contentLength !== null ? Number(contentLength) : Number.NaN;
       const totalBytes =
-        Number.isFinite(parsedLength) && parsedLength > 0 ? parsedLength : undefined;
+        uncompressed && Number.isFinite(parsedLength) && parsedLength > 0
+          ? parsedLength
+          : undefined;
       try {
         if (response.body !== null) {
           // `response.body` é ReadableStream (web) — async-iterável em runtime,
