@@ -7,6 +7,7 @@ formalizadas nos ADRs em [`docs/adr/`](./adr):
 - [ADR-001](./adr/001-stack-electron-mpv.md) — Stack Windows Electron + motor nativo `mpv`.
 - [ADR-002](./adr/002-m3u-playlist-model.md) — Modelo de playlists Extended M3U/M3U8, categorização e cache.
 - [ADR-003](./adr/003-empacotamento-windows-e-atualizacoes.md) — Empacotamento Windows, distribuição via GitHub Releases e atualizações.
+- [ADR-004](./adr/004-core-gateway-bff.md) — Core desacoplado (`packages/core`) + Gateway/BFF local opcional (`packages/gateway`), contrato em [`docs/openapi/v1.yaml`](./openapi/v1.yaml).
 
 ## 1. Visão geral
 
