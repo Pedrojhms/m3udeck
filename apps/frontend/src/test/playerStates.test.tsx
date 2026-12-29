@@ -1,7 +1,7 @@
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import type { EngineDiagnostics, MediaItem, PlayerState } from '@iptv/contracts';
+import type { EngineDiagnostics, MediaItem, PlayerState } from '@m3udeck/contracts';
 import { createMockBridge } from '../api/mock.js';
 import { PlayerPanel } from '../components/PlayerPanel.js';
 import { usePlayerState } from '../hooks/usePlayerState.js';

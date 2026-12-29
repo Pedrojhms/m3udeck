@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { MediaItem, PlaylistSource } from '@iptv/contracts';
+import type { MediaItem, PlaylistSource } from '@m3udeck/contracts';
 import { Store, isSqliteAvailable } from './store.js';
 
 const dirs: string[] = [];

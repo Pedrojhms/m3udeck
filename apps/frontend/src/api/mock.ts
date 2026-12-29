@@ -15,7 +15,7 @@ import type {
   UpdateCheckResult,
   UpdateStateChangedEvent,
   UpdatePlaylistSourceInput,
-} from '@iptv/contracts';
+} from '@m3udeck/contracts';
 import {
   DEMO_LOCAL_SOURCE_ID,
   DEMO_SOURCE_ID,

@@ -1,7 +1,7 @@
 // Preload (sandboxed): compilado para CommonJS (.cjs) pelo tsconfig NodeNext.
-// Constants espelham `@iptv/contracts` (src/ipc.ts); a equivalência é verificada
+// Constants espelham `@m3udeck/contracts` (src/ipc.ts); a equivalência é verificada
 // pelo teste `ipc-constants.test.ts` para evitar divergência Main↔Preload.
-import type { IptvBridgeApi, PlayerState, PlaylistSyncProgress, UpdateStateChangedEvent } from '@iptv/contracts';
+import type { IptvBridgeApi, PlayerState, PlaylistSyncProgress, UpdateStateChangedEvent } from '@m3udeck/contracts';
 import { contextBridge, ipcRenderer } from 'electron';
 
 const IPTV_API_GLOBAL_KEY = 'iptvApi';

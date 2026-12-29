@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import type { StreamHttpHeaders } from '@iptv/contracts';
+import type { StreamHttpHeaders } from '@m3udeck/contracts';
 
 /**
  * Sanitização de entradas do player (ADR-001 Segurança):

@@ -1,4 +1,4 @@
-import type { MediaItem } from '@iptv/contracts';
+import type { MediaItem } from '@m3udeck/contracts';
 
 const FALLBACK_LOGO =
   'data:image/svg+xml;utf8,' +

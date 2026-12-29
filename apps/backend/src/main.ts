@@ -1,7 +1,7 @@
 import { app, BrowserWindow } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { IPC_CHANNELS } from '@iptv/contracts';
+import { IPC_CHANNELS } from '@m3udeck/contracts';
 import { CatalogService } from './catalog.js';
 import type { IpcDependencies } from './ipc.js';
 import { registerIpcHandlers } from './ipc.js';

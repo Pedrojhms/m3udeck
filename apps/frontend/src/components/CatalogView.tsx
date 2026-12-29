@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { CatalogQuery, GroupSummary, IptvBridgeApi, MediaItem, PlaylistSource } from '@iptv/contracts';
+import type { CatalogQuery, GroupSummary, IptvBridgeApi, MediaItem, PlaylistSource } from '@m3udeck/contracts';
 import { loadAllItems } from '../api/pagination.js';
 import { useDebouncedValue } from '../hooks/useDebouncedValue.js';
 import { CatalogList } from './CatalogList.js';

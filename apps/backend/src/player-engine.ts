@@ -8,7 +8,7 @@ import type {
   PlayerViewportBounds,
   SeekMode,
   StreamHttpHeaders,
-} from '@iptv/contracts';
+} from '@m3udeck/contracts';
 import { dialog } from 'electron';
 import { discoverMpvBinary, probeMpvVersion, type BinarySource } from './mpv-discovery.js';
 import { MpvIpcClient, type IpcClient, type IpcEvent } from './mpv-ipc.js';

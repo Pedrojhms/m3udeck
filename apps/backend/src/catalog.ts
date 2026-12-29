@@ -2,7 +2,7 @@ import type {
   CatalogPage,
   CatalogQuery,
   GroupSummary,
-} from '@iptv/contracts';
+} from '@m3udeck/contracts';
 import { Store } from './store.js';
 
 const DEFAULT_LIMIT = 50;

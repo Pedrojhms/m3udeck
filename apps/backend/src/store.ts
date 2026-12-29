@@ -20,7 +20,7 @@ import type {
   MediaCategory,
   MediaItem,
   PlaylistSource,
-} from '@iptv/contracts';
+} from '@m3udeck/contracts';
 
 /**
  * `node:sqlite` nativo (Node 22.5+ / Electron 45). Validado no bootstrap em

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { IPC_CHANNELS, IPTV_API_GLOBAL_KEY } from '@iptv/contracts';
+import { IPC_CHANNELS, IPTV_API_GLOBAL_KEY } from '@m3udeck/contracts';
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 const preloadSource = readFileSync(path.join(moduleDir, 'preload.cts'), 'utf8');

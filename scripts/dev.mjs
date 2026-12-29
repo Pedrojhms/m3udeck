@@ -1,7 +1,7 @@
 // Orquestrador do `npm run dev` na raiz do monorepo (M3).
 //
 // Sequência determinística:
-//   1. builda os contratos (@iptv/contracts);
+//   1. builda os contratos (@m3udeck/contracts);
 //   2. builda o backend Electron (tsc → apps/backend/dist/main.js + preload.cjs);
 //   3. sobe o Vite do frontend (apps/frontend) e espera a URL real do dev server;
 //   4. sobe o Electron com VITE_DEV_SERVER_URL apontando para o Vite.

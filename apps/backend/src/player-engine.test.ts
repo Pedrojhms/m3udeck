@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { PlayerState, PlayerViewportBounds } from '@iptv/contracts';
+import type { PlayerState, PlayerViewportBounds } from '@m3udeck/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   INVALID_BINARY_MESSAGE,

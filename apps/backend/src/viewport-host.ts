@@ -1,5 +1,5 @@
 import { BrowserWindow } from 'electron';
-import type { PlayerViewportBounds } from '@iptv/contracts';
+import type { PlayerViewportBounds } from '@m3udeck/contracts';
 
 /**
  * Viewport dedicada do vídeo (ADR-001): janela filha sem moldura, fora da

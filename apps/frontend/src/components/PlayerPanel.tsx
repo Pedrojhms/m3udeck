@@ -6,7 +6,7 @@ import type {
   MediaTrack,
   PlayMediaRequest,
   PlayerState,
-} from '@iptv/contracts';
+} from '@m3udeck/contracts';
 import { usePlayerViewport } from '../hooks/usePlayerViewport.js';
 
 interface PlayerPanelProps {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { IptvBridgeApi, PlaylistSyncProgress } from '@iptv/contracts';
+import type { IptvBridgeApi, PlaylistSyncProgress } from '@m3udeck/contracts';
 import type { CatalogService } from './catalog.js';
 import { registerIpcHandlers } from './ipc.js';
 import type { IPlayerEngine } from './player-engine.js';

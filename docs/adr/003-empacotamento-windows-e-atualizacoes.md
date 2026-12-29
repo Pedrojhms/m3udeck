@@ -15,7 +15,7 @@ M2 e M3 concluídos: o app (Electron Main/Preload em `apps/backend`, renderer Re
 - `productName: "M3UDeck"`, `appId: "io.github.pedrojhms.m3udeck"`, título da janela, textos visíveis da UI, `user-agent` e documentação (`docs/ARCHITECTURE.md`, ADRs, `README.md`).
 - Diretório de dados: `app.getPath('userData')` → `%APPDATA%\M3UDeck` após o rebranding, **compartilhado entre NSIS e Portable** (playlists, favoritos, histórico e banco local preservados ao alternar entre formatos). O app está pré-lançamento, portanto não há migração de dados legados.
 - Ícones oficiais: `resources/icons/icon.ico` (`win.icon`, NSIS e portable) e `resources/icons/icon.png` (README e janela).
-- **Scopes internos:** manter `@iptv/*` (`@iptv/contracts`, `@iptv/backend`, `@iptv/frontend`) e o prefixo `iptv:` dos canais IPC por ora; o rename para `@m3udeck/*` fica como tarefa opcional e isolada após o release, para evitar churn desnecessário no monorepo. (Decisão registrada no checkpoint humano.)
+- **Scopes internos:** renomeados para `@m3udeck/*` (`@m3udeck/contracts`, `@m3udeck/backend`, `@m3udeck/frontend`) — decidido no checkpoint humano (2026-12-29); o prefixo `iptv:` dos canais IPC e a global key `iptvApi` são mantidos.
 
 ### 2. Empacotamento (electron-builder, x64, dois alvos no mesmo build)
 
@@ -49,5 +49,5 @@ M2 e M3 concluídos: o app (Electron Main/Preload em `apps/backend`, renderer Re
 
 - Dois artefatos por release a partir de um único build; dados compartilhados entre os formatos.
 - O contrato `update` exige implementação no backend (Main/Preload) e no frontend (aviso in-app) antes do primeiro release com tag.
-- Scopes internos `@iptv/*` permanecem até decisão de rename opcional.
+- Scopes internos renomeados para `@m3udeck/*` (decisão do checkpoint humano de 2026-12-29); prefixo `iptv:` dos canais mantido.
 - SmartScreen: executáveis sem assinatura exibem o aviso padrão do Windows — registrado no README.

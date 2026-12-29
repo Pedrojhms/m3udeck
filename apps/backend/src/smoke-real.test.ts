@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { PlaylistSource } from '@iptv/contracts';
+import type { PlaylistSource } from '@m3udeck/contracts';
 import { Store } from './store.js';
 import { SyncService } from './sync.js';
 

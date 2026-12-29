@@ -1,5 +1,5 @@
 import { ipcMain, BrowserWindow } from 'electron';
-import { IPC_CHANNELS } from '@iptv/contracts';
+import { IPC_CHANNELS } from '@m3udeck/contracts';
 import type {
   CatalogQuery,
   CreatePlaylistSourceInput,
@@ -8,7 +8,7 @@ import type {
   PlayerViewportBounds,
   SeekMode,
   UpdatePlaylistSourceInput,
-} from '@iptv/contracts';
+} from '@m3udeck/contracts';
 import { CatalogService } from './catalog.js';
 import type { IPlayerEngine } from './player-engine.js';
 import { PlaylistService } from './playlists.js';

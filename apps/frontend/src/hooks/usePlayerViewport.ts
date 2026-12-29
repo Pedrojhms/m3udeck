@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
-import type { IptvBridgeApi, PlayerViewportBounds } from '@iptv/contracts';
+import type { IptvBridgeApi, PlayerViewportBounds } from '@m3udeck/contracts';
 
 type RafHandle = number;
 

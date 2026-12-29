@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IPC_CHANNELS, type PlaylistSyncProgress, type PlaylistSource } from '@iptv/contracts';
+import { IPC_CHANNELS, type PlaylistSyncProgress, type PlaylistSource } from '@m3udeck/contracts';
 import type { CatalogService } from './catalog.js';
 import { registerIpcHandlers } from './ipc.js';
 import type { IPlayerEngine } from './player-engine.js';

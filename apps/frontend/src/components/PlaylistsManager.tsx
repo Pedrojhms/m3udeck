@@ -4,7 +4,7 @@ import type {
   PlaylistCategoryHint,
   PlaylistSource,
   PlaylistSourceKind,
-} from '@iptv/contracts';
+} from '@m3udeck/contracts';
 import type { IptvBridgeApiWithProgress, PlaylistSyncProgress } from '../api/progress.js';
 import { SyncProgressBar } from './SyncProgressBar.js';
 

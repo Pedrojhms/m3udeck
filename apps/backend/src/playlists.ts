@@ -4,7 +4,7 @@ import type {
   PlaylistSource,
   SyncPlaylistResult,
   UpdatePlaylistSourceInput,
-} from '@iptv/contracts';
+} from '@m3udeck/contracts';
 import { newSourceId } from './ids.js';
 import { Store } from './store.js';
 import { SyncService, type SyncOptions } from './sync.js';

@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PlaylistSource } from '@iptv/contracts';
+import type { PlaylistSource } from '@m3udeck/contracts';
 import { CatalogService } from './catalog.js';
 import { Store, isSqliteAvailable } from './store.js';
 import { SyncService } from './sync.js';

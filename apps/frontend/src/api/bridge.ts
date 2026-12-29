@@ -1,4 +1,4 @@
-import { IPTV_API_GLOBAL_KEY, type IptvBridgeApi } from '@iptv/contracts';
+import { IPTV_API_GLOBAL_KEY, type IptvBridgeApi } from '@m3udeck/contracts';
 import { createMockBridge, type MockOptions } from './mock.js';
 
 declare global {

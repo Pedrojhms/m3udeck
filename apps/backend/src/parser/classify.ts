@@ -1,4 +1,4 @@
-import type { MediaCategory, PlaylistCategoryHint, SeriesEpisodeMeta } from '@iptv/contracts';
+import type { MediaCategory, PlaylistCategoryHint, SeriesEpisodeMeta } from '@m3udeck/contracts';
 import type { ParsedEntry } from './m3u.js';
 
 export interface ClassificationResult {

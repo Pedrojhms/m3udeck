@@ -1,6 +1,6 @@
 import type { Readable } from 'node:stream';
 import { createInterface } from 'node:readline';
-import type { StreamHttpHeaders } from '@iptv/contracts';
+import type { StreamHttpHeaders } from '@m3udeck/contracts';
 
 export interface ParsedEntry {
   title: string;

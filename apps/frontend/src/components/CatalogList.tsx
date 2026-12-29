@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import type { MediaItem } from '@iptv/contracts';
+import type { MediaItem } from '@m3udeck/contracts';
 import { ItemRow } from './ItemRow.js';
 
 export const ROW_HEIGHT = 64;

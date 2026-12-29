@@ -2,7 +2,7 @@ import { createReadStream, createWriteStream, rmSync } from 'node:fs';
 import path from 'node:path';
 import { once } from 'node:events';
 import type { Readable } from 'node:stream';
-import type { MediaItem, PlaylistSource, PlaylistSyncProgress, SyncPlaylistResult } from '@iptv/contracts';
+import type { MediaItem, PlaylistSource, PlaylistSyncProgress, SyncPlaylistResult } from '@m3udeck/contracts';
 import { classifyEntry } from './parser/classify.js';
 import type { ParsedEntry, StreamParseStats } from './parser/m3u.js';
 import { iterateExtendedM3u } from './parser/m3u.js';

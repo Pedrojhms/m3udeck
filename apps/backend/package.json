@@ -1,5 +1,5 @@
 {
-  "name": "@iptv/backend",
+  "name": "@m3udeck/backend",
   "version": "0.1.0",
   "private": true,
   "description": "Processo Electron Main + Preload, parser M3U/M3U8, sync/persistência e consultas de catálogo",
@@ -11,7 +11,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@iptv/contracts": "*"
+    "@m3udeck/contracts": "*"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

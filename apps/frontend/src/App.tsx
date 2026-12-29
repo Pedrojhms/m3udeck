@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { EngineDiagnostics, MediaItem, PlaylistSource } from '@iptv/contracts';
+import type { EngineDiagnostics, MediaItem, PlaylistSource } from '@m3udeck/contracts';
 import { getBridge } from './api/bridge.js';
 import { CatalogView, type CatalogSection } from './components/CatalogView.js';
 import { PlayerPanel } from './components/PlayerPanel.js';

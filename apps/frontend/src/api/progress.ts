@@ -1,4 +1,4 @@
-import type { IptvBridgeApi } from '@iptv/contracts';
+import type { IptvBridgeApi } from '@m3udeck/contracts';
 
 /**
  * Mirror tipado local do evento de progresso de sync em escala.
@@ -6,7 +6,7 @@ import type { IptvBridgeApi } from '@iptv/contracts';
  * Proposta de contract-change pendente com o Tech Lead (ver comentário do card
  * t_f3d6eeae): quando `packages/contracts/` ganhar `PlaylistSyncPhase`,
  * `PlaylistSyncProgress` e `IptvBridgeApi.playlists.onSyncProgress`, este
- * arquivo é substituído pelo import de `@iptv/contracts` — os campos são
+ * arquivo é substituído pelo import de `@m3udeck/contracts` — os campos são
  * idênticos à proposta, nenhuma mudança de comportamento é necessária.
  */
 export type PlaylistSyncPhase = 'download' | 'parse' | 'persist';

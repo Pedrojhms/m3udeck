@@ -1,4 +1,4 @@
-import type { CatalogQuery, IptvBridgeApi, MediaItem } from '@iptv/contracts';
+import type { CatalogQuery, IptvBridgeApi, MediaItem } from '@m3udeck/contracts';
 
 const PAGE_LIMIT = 500;
 

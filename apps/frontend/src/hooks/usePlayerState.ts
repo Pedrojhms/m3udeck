@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { IptvBridgeApi, PlayerState } from '@iptv/contracts';
+import type { IptvBridgeApi, PlayerState } from '@m3udeck/contracts';
 
 /**
  * Assina o estado do player via `player.onStateChanged` e o estado inicial.

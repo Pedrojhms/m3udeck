@@ -1,4 +1,4 @@
-import type { MediaCategory, MediaItem, PlayerViewportBounds, PlaylistSource } from '@iptv/contracts';
+import type { MediaCategory, MediaItem, PlayerViewportBounds, PlaylistSource } from '@m3udeck/contracts';
 
 export interface MockOptions {
   /** Total de itens gerados no catálogo demo (padrão 320). */
