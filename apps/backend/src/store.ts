@@ -241,6 +241,11 @@ export class Store {
       this.db = new sqliteModule.DatabaseSync(this.catalogDbFile);
       this.db.exec('PRAGMA journal_mode = WAL;');
       this.db.exec('PRAGMA synchronous = NORMAL;');
+      // INSERT OR REPLACE só dispara o trigger de DELETE com recursive_triggers
+      // ligado: sem isso, ids reinseridos sem delete prévio (ex.: NDJSON legado
+      // com ids repetidos) deixam órfãs no índice — e o caminho ftsOnly conta
+      // direto no índice, sem o join de volta a items descartar as órfãs.
+      this.db.exec('PRAGMA recursive_triggers = ON;');
       this.ensureSchema();
       // Migração one-time e idempotente do NDJSON legado (só em banco novo).
       if (freshDb && existsSync(this.catalogFile)) {
@@ -303,7 +308,13 @@ export class Store {
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       db.exec('COMMIT');
     } catch (error) {
-      db.exec('ROLLBACK');
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ROLLBACK pode lançar "no transaction is active" sobre
+        // SQLITE_FULL/IOERR e mascarar o erro original; o estado volta ao
+        // pré-migração de qualquer forma.
+      }
       throw error;
     }
   }
@@ -320,33 +331,74 @@ export class Store {
   }
 
   /**
-   * Garante items_fts + triggers num banco já em SCHEMA_VERSION (cria o que
-   * faltar e reconstrói o índice quando a tabela ou os triggers foram criados
-   * agora). A migração v0→v1 já traz tabela+triggers+rebuild na própria
-   * transação; este caminho cobre bancos v1 que nasceram sem FTS5 e o ganham
-   * depois, ou a tabela perdida. SQLite sem FTS5 deixa ftsEnabled false —
-   * busca segue no caminho LIKE.
+   * Garante items_fts + triggers num banco já em SCHEMA_VERSION. Toda a criação
+   * roda numa transação única (mesma classe do migrateFromV0): um crash no meio
+   * do rebuild desfaz tabela+triggers+rebuild e o boot seguinte recomeça do
+   * zero. O rebuild é decidido por criação (a tabela ou qualquer um dos três
+   * triggers faltando) ou por contagem (linhas em items ≠ documentos em
+   * items_fts_docsize) — assim o estado interrompido "tabela+triggers gravados
+   * sem rebuild" (banco v1 de um build antigo sem transação, ou crash na
+   * recriação) é reparado no boot seguinte, e items_fts nunca fica vazio para
+   * sempre. SQLite sem FTS5 deixa ftsEnabled false — busca segue no caminho
+   * LIKE — e a tabela/triggers residuais são removidos para as escritas não
+   * falharem sobre um índice órfão.
    */
   private ensureFts(): void {
     const db = this.db!;
+    if (!this.fts5Available()) {
+      try {
+        db.exec(
+          `DROP TRIGGER IF EXISTS items_fts_ai;
+           DROP TRIGGER IF EXISTS items_fts_ad;
+           DROP TRIGGER IF EXISTS items_fts_au;
+           DROP TABLE IF EXISTS items_fts;`,
+        );
+      } catch {
+        // sem o módulo FTS5 o DROP da tabela virtual pode falhar; a busca já
+        // caiu no caminho LIKE e as escritas voltam quando o módulo voltar.
+      }
+      this.ftsEnabled = false;
+      return;
+    }
     const tableExisted =
       db
         .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'items_fts'`)
         .get() !== undefined;
-    const triggersExisted =
-      db
-        .prepare(
-          `SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'items_fts_ai'`,
-        )
-        .get() !== undefined;
+    // Os três triggers, não só o ai: crash no meio de FTS_TRIGGERS deixaria
+    // ad/au faltando sem rebuild.
+    const triggerRow = db
+      .prepare(
+        `SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger'
+         AND name IN ('items_fts_ai', 'items_fts_ad', 'items_fts_au')`,
+      )
+      .get() as { n: number };
+    // Rebuild quando a tabela ou algum trigger foi criado agora, ou quando o
+    // índice está dessincronizado das linhas (estado interrompido: tabela+
+    // triggers gravados, rebuild nunca completou — índice vazio ou parcial).
+    let needsRebuild = !tableExisted || triggerRow.n < 3;
+    if (!needsRebuild) {
+      const itemCount = db.prepare('SELECT count(*) AS n FROM items').get() as { n: number };
+      const docCount = db
+        .prepare('SELECT count(*) AS n FROM items_fts_docsize')
+        .get() as { n: number };
+      needsRebuild = itemCount.n !== docCount.n;
+    }
+    db.exec('BEGIN');
     try {
       if (!tableExisted) db.exec(FTS_SCHEMA);
       db.exec(FTS_TRIGGERS);
-      if (!tableExisted || !triggersExisted) {
+      if (needsRebuild) {
         db.exec(`INSERT INTO items_fts(items_fts) VALUES ('rebuild')`);
       }
+      db.exec('COMMIT');
       this.ftsEnabled = true;
     } catch {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ROLLBACK pode falhar se a transação já foi desfeita; o estado volta
+        // ao do boot anterior e a busca segue no caminho LIKE.
+      }
       this.ftsEnabled = false;
     }
   }

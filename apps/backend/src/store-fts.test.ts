@@ -379,3 +379,154 @@ describe('migração v0 → v1 (banco antigo na versão anterior)', () => {
     expect(version.user_version).toBe(1);
   });
 });
+
+describe('ensureFts — estado interrompido em banco v1 nunca fica vazio para sempre', () => {
+  /** Cria um catalog.sqlite já em v1 (colunas tvg + user_version 1) com itens. */
+  function makeV1Db(dir: string, items: MediaItem[]): void {
+    const db = new DatabaseSync(path.join(dir, 'catalog.sqlite'));
+    try {
+      db.exec(
+        `CREATE TABLE items (
+           id TEXT PRIMARY KEY,
+           source_id TEXT NOT NULL,
+           title TEXT NOT NULL,
+           group_title TEXT NOT NULL DEFAULT '',
+           category TEXT NOT NULL,
+           stream_url TEXT NOT NULL,
+           tvg_name TEXT NOT NULL DEFAULT '',
+           tvg_id TEXT NOT NULL DEFAULT '',
+           payload_json TEXT NOT NULL
+         );
+         PRAGMA user_version = 1;`,
+      );
+      const stmt = db.prepare(
+        'INSERT INTO items (id, source_id, title, group_title, category, stream_url, tvg_name, tvg_id, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      );
+      for (const item of items) {
+        stmt.run(
+          item.id,
+          item.sourceId,
+          item.title,
+          item.groupTitle,
+          item.category,
+          item.streamUrl,
+          item.tvgName ?? '',
+          item.tvgId ?? '',
+          JSON.stringify(item),
+        );
+      }
+    } finally {
+      db.close();
+    }
+  }
+
+  function pragma(dir: string, sql: string): unknown[] {
+    const db = new DatabaseSync(path.join(dir, 'catalog.sqlite'));
+    try {
+      return db.prepare(sql).all();
+    } finally {
+      db.close();
+    }
+  }
+
+  const FTS_TABLE_SQL = `CREATE VIRTUAL TABLE items_fts USING fts5(
+    title, group_title, tvg_name, tvg_id,
+    content='items', content_rowid='rowid',
+    tokenize='unicode61 remove_diacritics 2'
+  )`;
+  const TRIGGER_AI_SQL = `CREATE TRIGGER items_fts_ai AFTER INSERT ON items BEGIN
+    INSERT INTO items_fts(rowid, title, group_title, tvg_name, tvg_id)
+    VALUES (new.rowid, new.title, new.group_title, new.tvg_name, new.tvg_id);
+  END`;
+  const TRIGGER_AD_SQL = `CREATE TRIGGER items_fts_ad AFTER DELETE ON items BEGIN
+    INSERT INTO items_fts(items_fts, rowid, title, group_title, tvg_name, tvg_id)
+    VALUES ('delete', old.rowid, old.title, old.group_title, old.tvg_name, old.tvg_id);
+  END`;
+  const TRIGGER_AU_SQL = `CREATE TRIGGER items_fts_au AFTER UPDATE OF title, group_title, tvg_name, tvg_id ON items BEGIN
+    INSERT INTO items_fts(items_fts, rowid, title, group_title, tvg_name, tvg_id)
+    VALUES ('delete', old.rowid, old.title, old.group_title, old.tvg_name, old.tvg_id);
+    INSERT INTO items_fts(rowid, title, group_title, tvg_name, tvg_id)
+    VALUES (new.rowid, new.title, new.group_title, new.tvg_name, new.tvg_id);
+  END`;
+
+  it('tabela+triggers sem rebuild sobre banco v1 é reparado: rebuild por contagem no boot seguinte', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'iptv-fts-v1int-'));
+    dirs.push(dir);
+    makeV1Db(dir, [
+      item('old1', 's1', 'Canal HBO 2', {
+        groupTitle: 'Filmes',
+        tvgName: 'HBO HD',
+        tvgId: 'hbo.id',
+      }),
+      item('old2', 's1', 'Cultura', { groupTitle: 'Notícias' }),
+    ]);
+    // Boot antigo gravou tabela + os três triggers mas foi morto antes do
+    // rebuild: items_fts nasce vazio com linhas em items.
+    const db = new DatabaseSync(path.join(dir, 'catalog.sqlite'));
+    try {
+      db.exec(`${FTS_TABLE_SQL}; ${TRIGGER_AI_SQL}; ${TRIGGER_AD_SQL}; ${TRIGGER_AU_SQL}`);
+    } finally {
+      db.close();
+    }
+
+    const store = new Store(dir);
+    stores.push(store);
+    // A contagem (2 itens × 0 documentos) decide o rebuild dentro da
+    // transação: a busca é reparada sem re-sincronizar as fontes.
+    expect(store.queryCatalog({ search: 'hbo', limit: 10, offset: 0 }).total).toBe(1);
+    expect(store.queryCatalog({ search: 'cultura', limit: 10, offset: 0 }).total).toBe(1);
+    // Índice em sincronia: nenhum rebuild desnecessário no boot seguinte.
+    const reopened = new Store(dir);
+    stores.push(reopened);
+    expect(reopened.queryCatalog({ search: 'hbo', limit: 10, offset: 0 }).total).toBe(1);
+  });
+
+  it('crash no meio dos triggers (só items_fts_ai gravado) é reparado: faltantes recriados e rebuild', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'iptv-fts-v1trig-'));
+    dirs.push(dir);
+    makeV1Db(dir, [item('old1', 's1', 'Canal HBO 2', { tvgName: 'HBO HD', tvgId: 'hbo.id' })]);
+    // Crash no meio de FTS_TRIGGERS: só o trigger de insert sobreviveu.
+    const db = new DatabaseSync(path.join(dir, 'catalog.sqlite'));
+    try {
+      db.exec(`${FTS_TABLE_SQL}; ${TRIGGER_AI_SQL}`);
+    } finally {
+      db.close();
+    }
+
+    const store = new Store(dir);
+    stores.push(store);
+    expect(store.queryCatalog({ search: 'hbo', limit: 10, offset: 0 }).total).toBe(1);
+    // Os três triggers voltaram (IF NOT EXISTS recria ad/au faltantes).
+    const triggers = pragma(
+      dir,
+      `SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'items_fts_%' ORDER BY name`,
+    ) as { name: string }[];
+    expect(triggers.map((trigger) => trigger.name)).toEqual([
+      'items_fts_ad',
+      'items_fts_ai',
+      'items_fts_au',
+    ]);
+  });
+
+  it('INSERT OR REPLACE com id repetido não deixa órfã no índice (recursive_triggers)', () => {
+    const store = makeStore();
+    store.replaceItemsForSource('s1', [item('a1', 's1', 'Canal Um')]);
+    expect(store.queryCatalog({ search: 'um', limit: 10, offset: 0 }).total).toBe(1);
+    // Mesmo id reinstaurado sob outra fonte sem delete prévio: o REPLACE puro
+    // só dispara o trigger de delete com recursive_triggers ligado.
+    store.replaceItemsForSource('s2', [item('a1', 's2', 'Canal Dois')]);
+    expect(store.queryCatalog({ search: 'um', limit: 10, offset: 0 }).total).toBe(0);
+    expect(store.queryCatalog({ search: 'dois', limit: 10, offset: 0 }).total).toBe(1);
+    // Índice em sincronia com items: nenhuma órfã conta no caminho ftsOnly.
+    const db = new DatabaseSync(path.join(store.dir, 'catalog.sqlite'));
+    try {
+      const itemCount = db.prepare('SELECT count(*) AS n FROM items').get() as { n: number };
+      const docCount = db
+        .prepare('SELECT count(*) AS n FROM items_fts_docsize')
+        .get() as { n: number };
+      expect(docCount.n).toBe(itemCount.n);
+    } finally {
+      db.close();
+    }
+  });
+});
