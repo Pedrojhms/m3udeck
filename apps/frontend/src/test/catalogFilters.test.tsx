@@ -34,7 +34,7 @@ describe('busca e filtro por grupo', () => {
     render(<App />);
 
     await screen.findAllByTestId('catalog-row');
-    const groupFilter = screen.getByLabelText('Filtrar por grupo');
+    const groupFilter = screen.getByLabelText('Grupo');
     await waitFor(() => {
       expect(within(groupFilter).getAllByRole('option').length).toBeGreaterThan(1);
     });
@@ -66,7 +66,7 @@ describe('busca e filtro por grupo', () => {
 
     await screen.findAllByTestId('catalog-row');
     const sourceFilter = screen.getByLabelText('Filtrar por fonte');
-    const groupFilter = screen.getByLabelText('Filtrar por grupo');
+    const groupFilter = screen.getByLabelText('Grupo');
     await waitFor(() => {
       expect(within(groupFilter).getAllByRole('option').length).toBeGreaterThan(1);
     });

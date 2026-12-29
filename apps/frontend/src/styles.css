@@ -208,6 +208,7 @@ button:focus-visible {
   min-width: 220px;
 }
 
+.catalog-category-filter,
 .catalog-group-filter,
 .catalog-source-filter {
   min-width: 160px;
