@@ -58,6 +58,11 @@ export interface MockOptions {
   updateMode?: UpdateMode;
   /** Quando definido, `update.check()` devolve status `'error'` com esta mensagem. */
   updateError?: string;
+  /**
+   * Quando definido, `update.install()` falha: emite evento `'error'` com
+   * `result.error` igual a esta mensagem (simula falha de auto-update NSIS).
+   */
+  updateInstallError?: string;
 }
 
 export const DEMO_SOURCE_ID = 'src-demo';

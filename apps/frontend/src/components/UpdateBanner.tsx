@@ -7,6 +7,13 @@ import { useUpdate } from '../hooks/useUpdate.js';
  * o formato — NSIS instala com barra de progresso; Portable abre a página da
  * release. Falha de checagem vira aviso discreto e dispensável. Não cobre o
  * título "Player" nem bloqueia o catálogo.
+ *
+ * Dentro do banner de atualização disponível, uma falha de instalação
+ * (`status === 'error'`) é exibida no próprio banner com o motivo, um botão
+ * "Tentar novamente" (re-chama `install()`) e o fallback "Baixar manualmente"
+ * (`openReleasePage`). Em `'downloaded'`, além do aviso, aparece o botão
+ * explícito "Reiniciar e instalar" caso o `quitAndInstall` não feche de
+ * imediato.
  */
 export function UpdateBanner({ bridge }: { bridge: IptvBridgeApi }) {
   const { result, status, progressPercent, errorDismissed, install, openReleasePage, dismissError } =
@@ -25,7 +32,24 @@ export function UpdateBanner({ bridge }: { bridge: IptvBridgeApi }) {
             </p>
           )}
         </div>
-        {result.mode === 'nsis' ? (
+        {status === 'error' ? (
+          <div className="update-banner-actions" data-testid="update-install-error-zone">
+            <span className="update-banner-error" data-testid="update-install-error" role="alert">
+              {result.error ?? 'Falha ao instalar a atualização.'}
+            </span>
+            <button
+              type="button"
+              className="primary"
+              data-testid="update-retry"
+              onClick={install}
+            >
+              Tentar novamente
+            </button>
+            <button type="button" data-testid="update-manual" onClick={openReleasePage}>
+              Baixar manualmente
+            </button>
+          </div>
+        ) : result.mode === 'nsis' ? (
           <div className="update-banner-actions">
             {status === 'downloading' && (
               <div
@@ -41,9 +65,19 @@ export function UpdateBanner({ bridge }: { bridge: IptvBridgeApi }) {
               </div>
             )}
             {status === 'downloaded' ? (
-              <span className="update-banner-done" data-testid="update-downloaded">
-                Download concluído — reinicie para instalar.
-              </span>
+              <>
+                <span className="update-banner-done" data-testid="update-downloaded">
+                  Download concluído — reinicie para instalar.
+                </span>
+                <button
+                  type="button"
+                  className="primary"
+                  data-testid="update-restart"
+                  onClick={install}
+                >
+                  Reiniciar e instalar
+                </button>
+              </>
             ) : (
               <button
                 type="button"

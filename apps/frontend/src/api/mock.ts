@@ -125,6 +125,7 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApiWithPr
   const updateNotes = options.updateNotes ?? 'Correções e melhorias gerais.';
   const updateMode = options.updateMode ?? 'nsis';
   const updateError = options.updateError;
+  const updateInstallError = options.updateInstallError;
   const updateOptions = { updateAvailable, updateVersion, updateNotes, updateMode, updateError };
   const updateListeners = new Set<(event: UpdateStateChangedEvent) => void>();
 
@@ -520,6 +521,15 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApiWithPr
       },
       async install(): Promise<void> {
         if (!updateAvailable || updateMode !== 'nsis') return;
+        if (updateInstallError != null) {
+          // Falha de auto-update: status 'error' com o motivo em result.error.
+          emitUpdate({
+            status: 'error',
+            progressPercent: null,
+            result: { ...makeMockUpdateResult(updateOptions), error: updateInstallError },
+          });
+          return;
+        }
         emitUpdate({ status: 'downloading', progressPercent: 0, result: null });
         for (const percent of [35, 70, 100]) {
           await tick();

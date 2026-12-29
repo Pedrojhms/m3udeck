@@ -83,6 +83,50 @@ describe('aviso in-app de atualização (M4)', () => {
     expect(screen.queryByTestId('update-error')).toBeNull();
   });
 
+  it('falha de instalação exibe o motivo com retry e fallback manual dentro do banner', async () => {
+    useBridge({ updateAvailable: true, updateInstallError: 'Checksum inválido no instalador.' });
+    const bridge = window.iptvApi!;
+    const installSpy = vi.spyOn(bridge.update, 'install');
+    const openSpy = vi.spyOn(bridge.update, 'openReleasePage');
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByTestId('update-banner');
+    await user.click(screen.getByTestId('update-install'));
+
+    // O erro aparece dentro do banner de updateAvailable (não no aviso discreto).
+    const error = await screen.findByTestId('update-install-error');
+    expect(error).toHaveTextContent('Checksum inválido no instalador.');
+    expect(screen.getByTestId('update-banner')).toBeInTheDocument();
+    expect(screen.queryByTestId('update-error')).toBeNull();
+    // O banner não bloqueia o catálogo.
+    expect(screen.getAllByTestId('catalog-row').length).toBeGreaterThan(0);
+    expect(screen.queryByTestId('update-install')).toBeNull();
+
+    // Retry re-chama install(); fallback abre a página da release.
+    await user.click(screen.getByTestId('update-retry'));
+    expect(installSpy).toHaveBeenCalledTimes(2);
+    await user.click(screen.getByTestId('update-manual'));
+    expect(openSpy).toHaveBeenCalledOnce();
+  });
+
+  it('estado downloaded oferece o botão explícito Reiniciar e instalar', async () => {
+    useBridge({ updateAvailable: true });
+    const bridge = window.iptvApi!;
+    const installSpy = vi.spyOn(bridge.update, 'install');
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByTestId('update-banner');
+    await user.click(screen.getByTestId('update-install'));
+    await screen.findByTestId('update-downloaded');
+
+    const restart = screen.getByTestId('update-restart');
+    expect(restart).toHaveTextContent('Reiniciar e instalar');
+    await user.click(restart);
+    expect(installSpy).toHaveBeenCalledTimes(2);
+  });
+
   it('cancela a inscrição em onStateChanged no unmount', () => {
     const unsubscribe = vi.fn();
     const bridge = createMockBridge();
