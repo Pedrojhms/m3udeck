@@ -116,6 +116,19 @@ describe('barra de estado, selo Ao vivo e relógio', () => {
     renderPanel(makeState({ status: 'playing', positionSec: 125 }));
     expect(screen.getByTestId('player-time')).toHaveTextContent('2:05 / 1:00:00');
   });
+
+  it('relógio fora da região viva: role=status anuncia só mudanças de estado', () => {
+    renderPanel(makeState({ status: 'playing', positionSec: 125 }));
+    const bar = screen.getByTestId('player-status-bar');
+    const time = screen.getByTestId('player-time');
+    // O motor emite a cada segundo inteiro; dentro de role=status (aria-atomic
+    // implícito) o relógio seria anunciado a cada tick.
+    expect(bar.contains(time)).toBe(false);
+    // Mesma linha visual: os dois vivem no wrapper da barra de estado.
+    const row = screen.getByTestId('player-status-row');
+    expect(row).toContainElement(bar);
+    expect(row).toContainElement(time);
+  });
 });
 
 describe('viewport vazia', () => {
@@ -214,6 +227,36 @@ describe('erros próximos da ação', () => {
     const error = await screen.findByTestId('player-action-error');
     expect(error).toHaveTextContent('Motor recusou o volume');
   });
+
+  it('falha do restore automático com motor ok aparece junto de engine-source', async () => {
+    const user = userEvent.setup();
+    const bridge = createMockBridge({ engineAvailable: true });
+    vi.spyOn(bridge.player, 'setBinaryPath').mockRejectedValue(new Error('Falha ao restaurar'));
+    render(
+      <PlayerPanel
+        bridge={bridge}
+        selected={ITEM}
+        state={makeState()}
+        diagnostics={{
+          ...DIAGNOSTICS,
+          source: 'configured',
+          configuredPath: 'C:\\Tools\\mpv\\mpv.exe',
+        }}
+        onDiagnostics={vi.fn()}
+      />,
+    );
+    // Motor saudável + caminho customizado: o bloco engine-source é visível e
+    // o aviso missing_binary não existe — o erro não pode sumir.
+    expect(screen.getByTestId('engine-source')).toBeInTheDocument();
+    await user.click(screen.getByTestId('restore-auto-btn'));
+    const error = await screen.findByTestId('player-binary-error');
+    expect(error).toHaveTextContent('Falha ao restaurar');
+    // Erro logo abaixo do bloco engine-source (junto da ação).
+    const source = screen.getByTestId('engine-source');
+    expect(
+      source.compareDocumentPosition(error) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
 });
 
 describe('volume com controle local durante o arraste', () => {
@@ -235,15 +278,15 @@ describe('volume com controle local durante o arraste', () => {
 });
 
 describe('fluxo mpv limpo', () => {
-  it('aviso traz link externo seguro para builds oficiais do Windows', async () => {
+  it('aviso traz a URL oficial dos builds Windows como texto copiável (sem link clicável)', async () => {
     window.iptvApi = createMockBridge({ engineAvailable: false });
     render(<App />);
     await screen.findByTestId('missing-binary-warning');
-    const link = screen.getByTestId('mpv-download-link');
-    expect(link).toHaveAttribute('href', 'https://mpv.io/installation');
-    expect(link).toHaveAttribute('target', '_blank');
-    expect(link.getAttribute('rel')).toContain('noopener');
-    expect(link.getAttribute('rel')).toContain('noreferrer');
+    const url = screen.getByTestId('mpv-download-url');
+    expect(url).toHaveTextContent('https://mpv.io/installation');
+    // Sem <a>: o backend não tem setWindowOpenHandler e uma janela nova
+    // herdaria o preload, expondo a bridge iptvApi à origem remota.
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
   });
 
   it('escolher mpv.exe já re-diagnostica; "Verificar novamente" é secundário', async () => {

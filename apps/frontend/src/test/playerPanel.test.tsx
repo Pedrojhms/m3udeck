@@ -170,6 +170,10 @@ describe('painel do player', () => {
       'C:\\Tools\\fake\\not-mpv.exe',
     );
     expect(screen.getByTestId('restore-auto-warning-btn')).toBeInTheDocument();
+    // O motivo estruturado do diagnóstico aparece só neste caso.
+    expect(screen.getByTestId('invalid-binary-message')).toHaveTextContent(
+      'O binário informado não é um executável mpv válido.',
+    );
 
     // Restaurar a detecção automática volta ao aviso de binário ausente.
     await user.click(screen.getByTestId('restore-auto-warning-btn'));

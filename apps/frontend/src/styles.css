@@ -534,10 +534,19 @@ button:focus-visible {
   font-size: 13px;
 }
 
-.player-status {
+/* Linha da barra de estado: grupo de selos à esquerda, relógio à direita.
+   O relógio vive FORA da região viva (role=status) — mesmo visual em uma
+   linha, anúncio só nas mudanças de estado. */
+.player-status-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+}
+
+.player-status {
+  display: flex;
+  align-items: center;
   gap: 8px;
 }
 
@@ -632,15 +641,6 @@ button:focus-visible {
   color: var(--text-muted);
 }
 
-/* Fluxo guiado de diagnóstico do binário */
-.player-steps {
-  margin: 0;
-  padding-left: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
 .player-diag {
   margin: 0;
   font-size: 12px;
@@ -680,8 +680,12 @@ button:focus-visible {
   color: var(--text-muted);
 }
 
-.player-warning-download a {
+/* URL oficial dos builds Windows como texto copiável (seleção com um clique).
+   Não é <a>: sem setWindowOpenHandler no backend, uma janela nova herdaria o
+   preload e exporia a bridge iptvApi à origem remota. */
+.player-warning-download code {
   color: var(--accent);
+  user-select: all;
 }
 
 /* Indicadores de estado (loading/buffering) */

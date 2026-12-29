@@ -84,6 +84,14 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
 
   const missingBinary =
     (diagnostics != null && !diagnostics.available) || state?.status === 'missing_binary';
+  // Erro do fluxo do binário não sobrevive à troca de missingBinary: quando o
+  // aviso some (motor destravado), o erro antigo não reaparece na próxima
+  // abertura; enquanto o aviso existe, o erro fica visível junto da ação.
+  const prevMissingBinary = useRef(missingBinary);
+  useEffect(() => {
+    if (prevMissingBinary.current && !missingBinary) setBinaryError(null);
+    prevMissingBinary.current = missingBinary;
+  }, [missingBinary]);
   // O contrato (packages/contracts/src/player.ts) reporta o motivo estruturado
   // da verificação do binário: 'invalid_binary' quando o caminho configurado
   // existe mas não é um mpv válido. O aviso ramifica o texto por esse status.
@@ -345,6 +353,7 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
               Binário configurado inválido:{' '}
               <code>{diagnostics?.configuredPath ?? diagnostics?.binaryPath ?? 'caminho informado'}</code>{' '}
               não é um executável <code>mpv</code> válido.
+              {diagnostics?.errorMessage != null ? <> Motivo: {diagnostics.errorMessage}</> : null}
             </p>
           ) : (
             <p>
@@ -356,15 +365,12 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
           {invalidBinary ? null : (
             <p className="player-warning-download">
               Sem binário empacotado? Baixe o mpv oficial para Windows em{' '}
-              <a
-                href="https://mpv.io/installation"
-                target="_blank"
-                rel="noopener noreferrer"
-                data-testid="mpv-download-link"
-              >
-                mpv.io/installation
-              </a>
-              .
+              {/* URL como texto copiável (não link): o backend ainda não tem
+                  setWindowOpenHandler e uma janela nova herdaria o preload,
+                  expondo a bridge iptvApi à origem remota. Quando o
+                  tech-lead adicionar o handler (shell.openExternal só https:),
+                  este texto pode voltar a ser link clicável. */}
+              <code data-testid="mpv-download-url">https://mpv.io/installation</code>.
             </p>
           )}
           {diagnostics != null ? (
@@ -435,27 +441,45 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
       </div>
 
       {diagnostics != null && diagnostics.configuredPath != null && !invalidBinary ? (
-        <div className="player-engine-source" data-testid="engine-source">
-          <span>
-            Binário: <code>{diagnostics.configuredPath}</code> (configurado pelo usuário)
-          </span>
-          <button type="button" data-testid="restore-auto-btn" onClick={restoreAuto}>
-            Restaurar detecção automática
-          </button>
-        </div>
+        <>
+          <div className="player-engine-source" data-testid="engine-source">
+            <span>
+              Binário: <code>{diagnostics.configuredPath}</code> (configurado pelo usuário)
+            </span>
+            <button type="button" data-testid="restore-auto-btn" onClick={restoreAuto}>
+              Restaurar detecção automática
+            </button>
+          </div>
+          {/* Erro do restore automático junto da ação: com o motor saudável o
+              aviso missing_binary não existe, então o erro não pode sumir. */}
+          {!missingBinary && binaryError != null ? (
+            <p
+              className="player-error player-binary-error"
+              data-testid="player-binary-error"
+              role="alert"
+            >
+              {binaryError}
+            </p>
+          ) : null}
+        </>
       ) : null}
 
-      {/* Barra de estado: rótulo PT-BR + selo "Ao vivo" na mesma barra + relógio
-          contextual. role=status/aria-live anuncia as mudanças de estado. */}
-      <div className="player-status" data-testid="player-status-bar" role="status" aria-live="polite">
-        <span className={`player-status-badge status-${status}`} data-testid="player-status">
-          {STATUS_LABELS[status]}
-        </span>
-        {showLiveBadge ? (
-          <span className="player-live" data-testid="player-live">
-            Ao vivo
+      {/* Barra de estado: rótulo PT-BR + selo "Ao vivo" na região viva
+          (role=status/aria-live anuncia só as mudanças de estado). O relógio
+          fica FORA da região — o motor emite a cada segundo inteiro e
+          aria-atomic anunciaria "1:23 / 45:00" a cada tick. O wrapper flex
+          preserva a mesma linha visual. */}
+      <div className="player-status-row" data-testid="player-status-row">
+        <div className="player-status" data-testid="player-status-bar" role="status" aria-live="polite">
+          <span className={`player-status-badge status-${status}`} data-testid="player-status">
+            {STATUS_LABELS[status]}
           </span>
-        ) : null}
+          {showLiveBadge ? (
+            <span className="player-live" data-testid="player-live">
+              Ao vivo
+            </span>
+          ) : null}
+        </div>
         {showClock ? (
           <span className="player-time" data-testid="player-time">
             {formatSeconds(state?.positionSec ?? 0)}
