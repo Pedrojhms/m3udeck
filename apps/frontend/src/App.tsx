@@ -5,6 +5,7 @@ import { CatalogView, type CatalogSection } from './components/CatalogView.js';
 import { PlayerPanel } from './components/PlayerPanel.js';
 import { PlaylistsManager } from './components/PlaylistsManager.js';
 import { Sidebar, type Section } from './components/Sidebar.js';
+import { UpdateBanner } from './components/UpdateBanner.js';
 import { usePlayerState } from './hooks/usePlayerState.js';
 
 export function App() {
@@ -35,6 +36,7 @@ export function App() {
 
   return (
     <div className="app-shell">
+      <UpdateBanner bridge={bridge} />
       <Sidebar section={section} onSelect={setSection} />
       <main className="app-main">
         {showCatalog ? (

@@ -13,6 +13,7 @@ import type {
   SeekMode,
   SyncPlaylistResult,
   UpdateCheckResult,
+  UpdateMode,
   UpdateStateChangedEvent,
   UpdatePlaylistSourceInput,
 } from '@m3udeck/contracts';
@@ -32,18 +33,46 @@ const PAGE_LIMIT_CLAMP = 500;
 /** Tamanho simulado do download remoto do mock (fase 'download' do progresso). */
 const MOCK_DOWNLOAD_TOTAL_BYTES = 24_000_000;
 
-/** Resultado de checagem de atualização devolvido pelo stub do mock (M4). */
-function mockUpdateResult(): UpdateCheckResult {
+/**
+ * Resultado de checagem de atualização do mock (M4): dirigido pelas opções
+ * `updateAvailable`/`updateVersion`/`updateNotes`/`updateMode`/`updateError`;
+ * o padrão continua `'not-available'`.
+ */
+function makeMockUpdateResult(options: {
+  updateAvailable: boolean;
+  updateVersion: string;
+  updateNotes: string;
+  updateMode: UpdateMode;
+  updateError?: string;
+}): UpdateCheckResult {
+  const { updateAvailable, updateVersion, updateNotes, updateMode, updateError } = options;
+  const checkedAt = new Date().toISOString();
+  if (updateError != null) {
+    return {
+      mode: updateMode,
+      status: 'error',
+      currentVersion: '0.1.0',
+      latestVersion: null,
+      updateAvailable: false,
+      releaseUrl: null,
+      releaseNotes: null,
+      assetName: null,
+      checkedAt,
+      error: updateError,
+    };
+  }
   return {
-    mode: 'nsis',
-    status: 'not-available',
+    mode: updateMode,
+    status: updateAvailable ? 'available' : 'not-available',
     currentVersion: '0.1.0',
-    latestVersion: '0.1.0',
-    updateAvailable: false,
-    releaseUrl: null,
-    releaseNotes: null,
-    assetName: null,
-    checkedAt: new Date().toISOString(),
+    latestVersion: updateAvailable ? updateVersion : '0.1.0',
+    updateAvailable,
+    releaseUrl: updateAvailable
+      ? `https://github.com/Pedrojhms/m3udeck/releases/tag/v${updateVersion}`
+      : null,
+    releaseNotes: updateAvailable ? updateNotes : null,
+    assetName: updateAvailable ? `M3UDeck-Setup-${updateVersion}.exe` : null,
+    checkedAt,
     error: null,
   };
 }
@@ -89,6 +118,19 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApiWithPr
   const playLoadingMs = options.playLoadingMs ?? 0;
   let failPlayWith = options.failPlayWith;
   const viewportListener = options.viewportListener;
+
+  // Opções de atualização (M4): dirigem o banner do renderer nos testes.
+  const updateAvailable = options.updateAvailable ?? false;
+  const updateVersion = options.updateVersion ?? '0.2.0';
+  const updateNotes = options.updateNotes ?? 'Correções e melhorias gerais.';
+  const updateMode = options.updateMode ?? 'nsis';
+  const updateError = options.updateError;
+  const updateOptions = { updateAvailable, updateVersion, updateNotes, updateMode, updateError };
+  const updateListeners = new Set<(event: UpdateStateChangedEvent) => void>();
+
+  function emitUpdate(event: UpdateStateChangedEvent): void {
+    for (const listener of updateListeners) listener(event);
+  }
 
   const sources: PlaylistSource[] = makeDemoSources();
   const items: MediaItem[] = generateDemoItems(DEMO_SOURCE_ID, itemCount, onlyCategory, groupCount);
@@ -468,22 +510,29 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApiWithPr
       },
     },
     update: {
-      // Stub mínimo (contrato M4): o mock não simula o electron-updater; a
-      // implementação real chega com o serviço de update (T-REL).
+      // Stub dirigido por MockOptions (contrato M4): simula o ciclo de
+      // atualização — checagem, download com progresso (NSIS) e instalação.
       async check(): Promise<UpdateCheckResult> {
-        return mockUpdateResult();
+        return makeMockUpdateResult(updateOptions);
       },
       async getState(): Promise<UpdateCheckResult> {
-        return mockUpdateResult();
+        return makeMockUpdateResult(updateOptions);
       },
       async install(): Promise<void> {
-        // No-op no mock.
+        if (!updateAvailable || updateMode !== 'nsis') return;
+        emitUpdate({ status: 'downloading', progressPercent: 0, result: null });
+        for (const percent of [35, 70, 100]) {
+          await tick();
+          emitUpdate({ status: 'downloading', progressPercent: percent, result: null });
+        }
+        emitUpdate({ status: 'downloaded', progressPercent: null, result: makeMockUpdateResult(updateOptions) });
       },
       async openReleasePage(): Promise<void> {
         // No-op no mock.
       },
-      onStateChanged(_listener: (event: UpdateStateChangedEvent) => void): () => void {
-        return () => undefined;
+      onStateChanged(listener: (event: UpdateStateChangedEvent) => void): () => void {
+        updateListeners.add(listener);
+        return () => updateListeners.delete(listener);
       },
     },
   };

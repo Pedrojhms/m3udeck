@@ -761,3 +761,102 @@ button:focus-visible {
   text-overflow: ellipsis;
   padding: 0 8px;
 }
+
+/* Aviso in-app de atualização (M4): banner fixo no topo, sem bloquear o catálogo */
+.update-banner {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  max-width: min(720px, calc(100vw - 48px));
+  padding: 10px 14px;
+  border: 1px solid var(--accent-strong);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+}
+
+.update-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.update-banner-current {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.update-banner-notes {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.update-banner-done {
+  font-size: 12px;
+  color: var(--ok);
+  white-space: nowrap;
+}
+
+.update-progress {
+  position: relative;
+  width: 160px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.update-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 120ms ease;
+}
+
+/* Aviso discreto de falha na checagem de atualização: dispensável */
+.update-error {
+  position: fixed;
+  top: 12px;
+  right: 16px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.update-error button {
+  padding: 0 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.update-error button:hover {
+  color: var(--text);
+  background: transparent;
+}
