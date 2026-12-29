@@ -36,6 +36,11 @@ vi.mock('electron', () => ({
       mock.handlers.set(channel, handler);
     },
   },
+  // ipc.ts publica progresso de sync para a janela focada; neste teste o
+  // handler de sync não é invocado, mas o binding precisa existir.
+  BrowserWindow: {
+    getFocusedWindow: (): null => null,
+  },
   ipcRenderer: {
     invoke: (channel: string, ...args: unknown[]): Promise<unknown> => {
       mock.invokes.push([channel, ...args]);

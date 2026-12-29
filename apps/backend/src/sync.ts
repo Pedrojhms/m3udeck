@@ -2,7 +2,7 @@ import { createReadStream, createWriteStream, rmSync } from 'node:fs';
 import path from 'node:path';
 import { once } from 'node:events';
 import type { Readable } from 'node:stream';
-import type { MediaItem, PlaylistSource, SyncPlaylistResult } from '@iptv/contracts';
+import type { MediaItem, PlaylistSource, PlaylistSyncProgress, SyncPlaylistResult } from '@iptv/contracts';
 import { classifyEntry } from './parser/classify.js';
 import type { ParsedEntry, StreamParseStats } from './parser/m3u.js';
 import { iterateExtendedM3u } from './parser/m3u.js';
@@ -13,10 +13,20 @@ import { Store } from './store.js';
 const CHUNK_TIMEOUT_MS = 30_000;
 /** Tamanho do lote de inserção no SQLite (itens por transação). */
 const INSERT_BATCH_SIZE = 5_000;
+/**
+ * Intervalo de emissão do progresso de parse: a cada N itens aceitos. Em
+ * playlists de 300k+ isso mantém o IPC em centenas de eventos (não um por
+ * linha); o valor final é sempre emitido ao término do parse.
+ */
+const PARSE_PROGRESS_INTERVAL = 1_000;
 
 export interface SyncOptions {
-  /** Progresso opcional do download remoto (bytes recebidos até o momento). */
-  onProgress?: (receivedBytes: number) => void;
+  /**
+   * Progresso opcional do sync, emitido em fases: `download` (receivedBytes /
+   * totalBytes por chunk), `parse` (parsedCount incremental) e `persist`
+   * (uma vez, ao entrar na fase de gravação final).
+   */
+  onProgress?: (progress: PlaylistSyncProgress) => void;
 }
 
 function validateRemoteLocation(location: string): void {
@@ -47,7 +57,7 @@ export class SyncService {
       let tempFile: string | null = null;
       let stream: Readable;
       if (source.kind === 'url') {
-        tempFile = await this.downloadToTempFile(source.location, options);
+        tempFile = await this.downloadToTempFile(source, options);
         stream = createReadStream(tempFile, { encoding: 'utf8' });
       } else {
         if (source.location.startsWith('-')) {
@@ -119,12 +129,22 @@ export class SyncService {
           }
           batch.push(item);
           itemCount += 1;
+          if (itemCount % PARSE_PROGRESS_INTERVAL === 0) {
+            options.onProgress?.({
+              sourceId: source.id,
+              phase: 'parse',
+              parsedCount: itemCount,
+            });
+          }
           if (batch.length >= INSERT_BATCH_SIZE) {
             this.store.insertItemsBatch(source.id, batch);
             batch = [];
           }
         }
         warningsCount = stats?.warningsCount ?? 0;
+        // Progresso final do parse (valor exato) e entrada na fase de persistência.
+        options.onProgress?.({ sourceId: source.id, phase: 'parse', parsedCount: itemCount });
+        options.onProgress?.({ sourceId: source.id, phase: 'persist' });
         if (batch.length > 0) {
           this.store.insertItemsBatch(source.id, batch);
         }
@@ -182,12 +202,14 @@ export class SyncService {
   /**
    * Download remoto em streaming para arquivo temporário: `for await` sobre
    * `response.body` com timeout POR chunk (cada chunk reinicia o timer) e
-   * progresso opcional. Devolve o caminho do arquivo baixado.
+   * progresso opcional por chunk (receivedBytes/totalBytes). Devolve o caminho
+   * do arquivo baixado.
    */
   private async downloadToTempFile(
-    location: string,
+    source: PlaylistSource,
     options: SyncOptions,
   ): Promise<string> {
+    const location = source.location;
     validateRemoteLocation(location);
     const controller = new AbortController();
     let timer: NodeJS.Timeout | undefined;
@@ -212,6 +234,12 @@ export class SyncService {
         throw new Error(`Falha no download (${response.status} ${response.statusText}): ${location}`);
       }
       const out = createWriteStream(tempFile);
+      // Total conhecido apenas quando o servidor anuncia Content-Length; caso
+      // contrário `totalBytes` fica indefinido (o renderer lida com optional).
+      const contentLength = response.headers.get('content-length');
+      const parsedLength = contentLength !== null ? Number(contentLength) : Number.NaN;
+      const totalBytes =
+        Number.isFinite(parsedLength) && parsedLength > 0 ? parsedLength : undefined;
       try {
         if (response.body !== null) {
           // `response.body` é ReadableStream (web) — async-iterável em runtime,
@@ -219,7 +247,12 @@ export class SyncService {
           const body = response.body as unknown as AsyncIterable<Uint8Array>;
           for await (const chunk of body) {
             receivedBytes += chunk.byteLength;
-            options.onProgress?.(receivedBytes);
+            options.onProgress?.({
+              sourceId: source.id,
+              phase: 'download',
+              receivedBytes,
+              totalBytes,
+            });
             armChunkTimer();
             if (!out.write(chunk)) await once(out, 'drain');
           }

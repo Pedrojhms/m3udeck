@@ -7,7 +7,7 @@ import type {
 } from '@iptv/contracts';
 import { newSourceId } from './ids.js';
 import { Store } from './store.js';
-import { SyncService } from './sync.js';
+import { SyncService, type SyncOptions } from './sync.js';
 
 function validateLocation(input: CreatePlaylistSourceInput): void {
   const location = input.location.trim();
@@ -94,11 +94,11 @@ export class PlaylistService {
     this.store.removeItemsForSource(sourceId);
   }
 
-  async syncSource(sourceId: string): Promise<SyncPlaylistResult> {
+  async syncSource(sourceId: string, options: SyncOptions = {}): Promise<SyncPlaylistResult> {
     const sources = this.store.loadSources();
     const source = sources.find((s) => s.id === sourceId);
     if (source === undefined) throw new Error(`Fonte não encontrada: ${sourceId}`);
-    return this.sync.syncSource(source);
+    return this.sync.syncSource(source, options);
   }
 
   async pickLocalFile(): Promise<string | null> {
