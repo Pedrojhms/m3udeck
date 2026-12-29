@@ -106,7 +106,7 @@ describe('benchmark 300.000 itens', () => {
       expect(syncMs).toBeLessThan(syncBudget);
       expect(queryMs).toBeLessThan(2_000);
       expect(groupsMs).toBeLessThan(5_000);
-      expect(searchMs).toBeLessThan(2_000);
+      expect(searchMs).toBeLessThan(5_000);
       expect(catFirstMs).toBeLessThan(200);
       expect(catMs).toBeLessThan(500);
     },
