@@ -43,7 +43,9 @@ const LOG_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
  * `--analyzeduration` puro derruba o spawn com "option not found".
  */
 const RESILIENT_ARGS: readonly string[] = [
-  '--probesize=50000000',
+  // `probesize` não é mais opção de topo no 0.42 dev ("option not found",
+  // spawn morto com exit 1 e stderr vazio): a forma viva é a do demuxer lavf.
+  '--demuxer-lavf-probesize=50000000',
   '--network-timeout=10',
   '--cache=yes',
   '--demuxer-max-bytes=67108864',

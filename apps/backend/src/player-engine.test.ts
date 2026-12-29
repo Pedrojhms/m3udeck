@@ -1034,7 +1034,7 @@ describe('MpvPlayerEngine', () => {
     const harness = await makeHarness();
     await harness.engine.play({ itemId: 'a', title: 'Canal A', streamUrl: 'https://a.b/a.ts' });
     const { args } = harness.playerProcesses[0]!;
-    expect(args).toContain('--probesize=50000000');
+    expect(args).toContain('--demuxer-lavf-probesize=50000000');
     expect(args).toContain('--network-timeout=10');
     expect(args).toContain('--cache=yes');
     expect(args).toContain('--demuxer-max-bytes=67108864');
