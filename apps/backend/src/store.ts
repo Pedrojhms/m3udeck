@@ -54,6 +54,7 @@ export interface CatalogQueryFilter {
   sourceId?: string;
   /** Igualdade exata + fallback case-insensitive (ASCII); o rótulo '(Sem grupo)' casa group_title vazio. */
   groupTitle?: string;
+  /** Substring sobre título/grupo/tvgName/tvgId via FTS5 (unicode61) quando disponível; LIKE nas colunas dedicadas como fallback. */
   search?: string;
   /** Fontes desabilitadas (enabled: false) — excluídas de query e listGroups. */
   excludeSourceIds?: readonly string[];
@@ -132,6 +133,19 @@ class LineBatchWriter {
   }
 }
 
+/**
+ * Versionamento de schema (PRAGMA user_version):
+ * - v0 (v0.1.x): tabela `items` sem colunas tvg, sem FTS.
+ * - v1: colunas dedicadas `tvg_name`/`tvg_id` (preenchem o índice de busca sem
+ *   json_extract por linha) + tabela FTS5 external-content `items_fts`
+ *   (unicode61 + remove_diacritics 2: tokenização com remoção de acentos,
+ *   mesma família de comparação do LIKE antigo sobre título/grupo/tvgName/tvgId)
+ *   sincronizada por triggers.
+ * Bancos existentes migram de forma idempotente no primeiro boot (user_version
+ * < SCHEMA_VERSION); bancos novos nascem já em SCHEMA_VERSION.
+ */
+const SCHEMA_VERSION = 1;
+
 const ITEMS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS items (
   id TEXT PRIMARY KEY,
@@ -140,6 +154,8 @@ CREATE TABLE IF NOT EXISTS items (
   group_title TEXT NOT NULL DEFAULT '',
   category TEXT NOT NULL,
   stream_url TEXT NOT NULL,
+  tvg_name TEXT NOT NULL DEFAULT '',
+  tvg_id TEXT NOT NULL DEFAULT '',
   payload_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_items_source ON items(source_id);
@@ -159,6 +175,40 @@ DROP INDEX IF EXISTS idx_items_category;
 `;
 
 /**
+ * FTS5 external-content sobre `items` (content_rowid = rowid da tabela). O
+ * tokenizer unicode61 com remove_diacritics 2 indexa tokens alfanuméricos sem
+ * acentos (case-insensitive); a consulta casa cada palavra do termo como prefixo
+ * (`"palavra"*`), preservando a semântica de substring do antigo LIKE '%…%'
+ * nos limites de token. Needles sem palavra tokenizável (ou SQLite sem FTS5)
+ * caem no caminho LIKE (ver buildCatalogWhere).
+ */
+const FTS_SCHEMA = `
+CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
+  title, group_title, tvg_name, tvg_id,
+  content='items', content_rowid='rowid',
+  tokenize='unicode61 remove_diacritics 2'
+);
+`;
+
+/** Triggers de sincronização: INSERT OR REPLACE dispara delete+insert; o UPDATE só reindexa quando uma coluna FTS muda. */
+const FTS_TRIGGERS = `
+CREATE TRIGGER IF NOT EXISTS items_fts_ai AFTER INSERT ON items BEGIN
+  INSERT INTO items_fts(rowid, title, group_title, tvg_name, tvg_id)
+  VALUES (new.rowid, new.title, new.group_title, new.tvg_name, new.tvg_id);
+END;
+CREATE TRIGGER IF NOT EXISTS items_fts_ad AFTER DELETE ON items BEGIN
+  INSERT INTO items_fts(items_fts, rowid, title, group_title, tvg_name, tvg_id)
+  VALUES ('delete', old.rowid, old.title, old.group_title, old.tvg_name, old.tvg_id);
+END;
+CREATE TRIGGER IF NOT EXISTS items_fts_au AFTER UPDATE OF title, group_title, tvg_name, tvg_id ON items BEGIN
+  INSERT INTO items_fts(items_fts, rowid, title, group_title, tvg_name, tvg_id)
+  VALUES ('delete', old.rowid, old.title, old.group_title, old.tvg_name, old.tvg_id);
+  INSERT INTO items_fts(rowid, title, group_title, tvg_name, tvg_id)
+  VALUES (new.rowid, new.title, new.group_title, new.tvg_name, new.tvg_id);
+END;
+`;
+
+/**
  * Persistência estruturada em diretório configurável (ADR-002):
  * fontes, catálogo (SQLite indexado via `node:sqlite`, com fallback NDJSON),
  * favoritos, histórico e settings do player.
@@ -173,6 +223,8 @@ export class Store {
   private readonly historyFile: string;
   private readonly settingsFile: string;
   private readonly db: DatabaseSync | null;
+  /** Falso quando o SQLite embarcado não tem FTS5: busca cai no caminho LIKE. */
+  private ftsEnabled = false;
 
   constructor(dir: string) {
     this.dir = dir;
@@ -189,13 +241,78 @@ export class Store {
       this.db = new sqliteModule.DatabaseSync(this.catalogDbFile);
       this.db.exec('PRAGMA journal_mode = WAL;');
       this.db.exec('PRAGMA synchronous = NORMAL;');
-      this.db.exec(ITEMS_SCHEMA);
+      this.ensureSchema();
       // Migração one-time e idempotente do NDJSON legado (só em banco novo).
       if (freshDb && existsSync(this.catalogFile)) {
         this.migrateNdjsonToSqlite();
       }
     } else {
       this.db = null;
+    }
+  }
+
+  /**
+   * Aplica o schema de forma idempotente e roda a migração versionada
+   * (PRAGMA user_version): bancos v0 ganham as colunas tvg dedicadas + índice
+   * FTS5 no primeiro boot; bancos novos nascem em SCHEMA_VERSION.
+   */
+  private ensureSchema(): void {
+    const db = this.db!;
+    db.exec(ITEMS_SCHEMA);
+    const row = db.prepare('PRAGMA user_version').get() as { user_version: number } | undefined;
+    const version = row?.user_version ?? 0;
+    if (version < SCHEMA_VERSION) {
+      this.migrateFromV0();
+    }
+    this.ensureFts();
+  }
+
+  /** v0 → v1: colunas dedicadas tvg_name/tvg_id + backfill do payload_json (idempotente). */
+  private migrateFromV0(): void {
+    const db = this.db!;
+    const columns = db.prepare('PRAGMA table_info(items)').all() as { name: string }[];
+    const names = new Set(columns.map((column) => column.name));
+    if (!names.has('tvg_name')) {
+      db.exec(`ALTER TABLE items ADD COLUMN tvg_name TEXT NOT NULL DEFAULT ''`);
+    }
+    if (!names.has('tvg_id')) {
+      db.exec(`ALTER TABLE items ADD COLUMN tvg_id TEXT NOT NULL DEFAULT ''`);
+    }
+    db.exec(
+      `UPDATE items SET
+         tvg_name = COALESCE(json_extract(payload_json, '$.tvgName'), ''),
+         tvg_id = COALESCE(json_extract(payload_json, '$.tvgId'), '')`,
+    );
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+  }
+
+  /**
+   * Cria items_fts + triggers quando faltam. O 'rebuild' repõe o índice a
+   * partir do conteúdo sempre que a tabela ou os triggers foram criados agora
+   * (bancos existentes migrados; também cobre crash entre criação e rebuild).
+   * SQLite sem FTS5 deixa ftsEnabled false — busca segue no caminho LIKE.
+   */
+  private ensureFts(): void {
+    const db = this.db!;
+    const tableExisted =
+      db
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'items_fts'`)
+        .get() !== undefined;
+    const triggersExisted =
+      db
+        .prepare(
+          `SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'items_fts_ai'`,
+        )
+        .get() !== undefined;
+    try {
+      if (!tableExisted) db.exec(FTS_SCHEMA);
+      db.exec(FTS_TRIGGERS);
+      if (!tableExisted || !triggersExisted) {
+        db.exec(`INSERT INTO items_fts(items_fts) VALUES ('rebuild')`);
+      }
+      this.ftsEnabled = true;
+    } catch {
+      this.ftsEnabled = false;
     }
   }
 
@@ -427,7 +544,7 @@ export class Store {
 
   private insertItemsPrepared(items: MediaItem[]): void {
     const stmt = this.db!.prepare(
-      'INSERT OR REPLACE INTO items (id, source_id, title, group_title, category, stream_url, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      'INSERT OR REPLACE INTO items (id, source_id, title, group_title, category, stream_url, tvg_name, tvg_id, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     );
     for (const item of items) {
       stmt.run(
@@ -437,6 +554,8 @@ export class Store {
         item.groupTitle,
         item.category,
         item.streamUrl,
+        item.tvgName ?? '',
+        item.tvgId ?? '',
         JSON.stringify(item),
       );
     }
@@ -477,29 +596,48 @@ export class Store {
       // Fallback NDJSON: filtra/conta em streaming (queryCatalogLegacy).
       return this.queryCatalogLegacy(filter);
     }
-    const { whereSql, params } = this.buildCatalogWhere(filter);
+    const { whereSql, params, useFts } = this.buildCatalogWhere(filter);
     const favorites = filter.favorites ?? new Set<string>();
     const history = filter.history ?? new Map<string, HistoryRecord>();
 
     const useHistoryJoin = filter.recentOnly === true;
-    let fromSql = 'FROM items i';
+    let joinSql = '';
+    if (useFts) {
+      // Busca via FTS5: o índice entrega os rowids; o join volta ao conteúdo.
+      joinSql += ' JOIN items_fts f ON f.rowid = i.rowid';
+    }
     if (useHistoryJoin) {
       this.ensureHistoryTable(history);
-      fromSql =
-        'FROM items i INNER JOIN tmp_history h ON h.id = i.id';
+      joinSql += ' INNER JOIN tmp_history h ON h.id = i.id';
     }
 
     const countRow = this.db
-      .prepare(`SELECT COUNT(*) AS cnt ${fromSql} WHERE ${whereSql}`)
+      .prepare(`SELECT COUNT(*) AS cnt FROM items i${joinSql} WHERE ${whereSql}`)
       .get(...params) as { cnt: number } | undefined;
     const total = countRow?.cnt ?? 0;
 
     const orderBy = useHistoryJoin
       ? 'ORDER BY h.last_watched_at DESC, i.title'
       : 'ORDER BY i.title';
-    const stmt = this.db.prepare(
-      `SELECT i.payload_json ${fromSql} WHERE ${whereSql} ${orderBy} LIMIT ? OFFSET ?`,
-    );
+    // Busca FTS pode casar centenas de milhares de linhas: o ORDER BY/LIMIT roda
+    // sobre (rowid[, chave de ordenação]) — leve — e o payload_json só é buscado
+    // para a página vencedora (o join de histórico é refeito no externo para
+    // preservar a ordem). Demais caminhos mantêm a consulta única, com plano
+    // estável nos índices compostos.
+    const outerFrom = useHistoryJoin
+      ? 'FROM items i INNER JOIN tmp_history h ON h.id = i.id'
+      : 'FROM items i';
+    const pageSql = useFts
+      ? `SELECT i.payload_json ${outerFrom}
+         WHERE i.rowid IN (
+           SELECT i.rowid FROM items i${joinSql}
+           WHERE ${whereSql}
+           ${orderBy}
+           LIMIT ? OFFSET ?
+         )
+         ${orderBy}`
+      : `SELECT i.payload_json FROM items i${joinSql} WHERE ${whereSql} ${orderBy} LIMIT ? OFFSET ?`;
+    const stmt = this.db.prepare(pageSql);
     const items: MediaItem[] = [];
     for (const row of stmt.iterate(...params, filter.limit, filter.offset)) {
       const item = this.reconstructItem(
@@ -561,9 +699,10 @@ export class Store {
 
   private buildCatalogWhere(
     filter: CatalogQueryFilter,
-  ): { whereSql: string; params: (string | number)[] } {
+  ): { whereSql: string; params: (string | number)[]; useFts: boolean } {
     const conditions: string[] = [];
     const params: (string | number)[] = [];
+    let useFts = false;
     if (filter.category !== undefined) {
       conditions.push('i.category = ?');
       params.push(filter.category);
@@ -585,14 +724,29 @@ export class Store {
         filter.groupTitle.toLowerCase(),
       );
     }
-    if (filter.search !== undefined && filter.search.trim().length > 0) {
-      const needle = `%${escapeLike(filter.search.trim().toLowerCase())}%`;
-      conditions.push(
-        `(lower(i.title) LIKE ? ESCAPE '\\' OR lower(i.group_title) LIKE ? ESCAPE '\\'
-          OR lower(json_extract(i.payload_json, '$.tvgName')) LIKE ? ESCAPE '\\'
-          OR lower(json_extract(i.payload_json, '$.tvgId')) LIKE ? ESCAPE '\\')`,
-      );
-      params.push(needle, needle, needle, needle);
+    const needle =
+      filter.search !== undefined ? filter.search.trim().toLowerCase() : '';
+    if (needle.length > 0) {
+      // FTS5 (unicode61): cada palavra alfanumérica vira uma frase-prefixo
+      // ("palavra"*), preservando a semântica de substring do LIKE antigo nos
+      // limites de token; palavras combinadas por AND implícito. Pontuação
+      // pura não tokeniza: palavras sem [letra|número] são descartadas e, sem
+      // nenhuma restante (ou sem FTS5), o LIKE sobre as colunas dedicadas assume.
+      const words = needle
+        .split(/\s+/)
+        .filter((word) => /[\p{L}\p{N}]/u.test(word));
+      if (this.ftsEnabled && words.length > 0) {
+        conditions.push('items_fts MATCH ?');
+        params.push(words.map((word) => `"${word.replace(/"/g, '""')}"*`).join(' '));
+        useFts = true;
+      } else {
+        const like = `%${escapeLike(needle)}%`;
+        conditions.push(
+          `(lower(i.title) LIKE ? ESCAPE '\\' OR lower(i.group_title) LIKE ? ESCAPE '\\'
+            OR lower(i.tvg_name) LIKE ? ESCAPE '\\' OR lower(i.tvg_id) LIKE ? ESCAPE '\\')`,
+        );
+        params.push(like, like, like, like);
+      }
     }
     if (filter.favoritesOnly === true) {
       const favorites = filter.favorites ?? new Set<string>();
@@ -610,7 +764,7 @@ export class Store {
       params.push(...filter.excludeSourceIds);
     }
     const whereSql = conditions.length > 0 ? conditions.join(' AND ') : '1';
-    return { whereSql, params };
+    return { whereSql, params, useFts };
   }
 
   private ensureHistoryTable(history: ReadonlyMap<string, HistoryRecord>): void {

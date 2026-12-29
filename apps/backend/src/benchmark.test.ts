@@ -92,6 +92,26 @@ describe.runIf(RUN_BENCH || !process.env.CI)('benchmark 300.000 itens', () => {
       const searchMs = performance.now() - searchStart;
       expect(search.total).toBe(1);
 
+      // Busca por grupo (100k correspondências) e termo + categoria: tudo via
+      // FTS5 (unicode61), sem o full-scan LIKE + json_extract 2× por consulta.
+      const searchGroupStart = performance.now();
+      const searchGroup = catalog.query({ search: 'esportes', limit: 10 });
+      const searchGroupMs = performance.now() - searchGroupStart;
+      expect(searchGroup.total).toBe(100_000);
+
+      const searchCatStart = performance.now();
+      const searchCat = catalog.query({ search: 'Canal 042', category: 'live', limit: 10 });
+      const searchCatMs = performance.now() - searchCatStart;
+      expect(searchCat.total).toBe(1_000);
+      console.log(
+        JSON.stringify({
+          test: 'busca-300k',
+          searchMs: Math.round(searchMs),
+          searchGroupMs: Math.round(searchGroupMs),
+          searchCatMs: Math.round(searchCatMs),
+        }),
+      );
+
       // Índice composto (category, title): filtro de categoria + ordenação por
       // título + LIMIT cedo na ordem do índice — sem ordenar a categoria inteira.
       // Critério de aceite do card: 1ª página por categoria < 200 ms em banco 300k.
@@ -110,12 +130,21 @@ describe.runIf(RUN_BENCH || !process.env.CI)('benchmark 300.000 itens', () => {
 
       // Margem generosa para máquinas lentas; o objetivo é provar escala, não microtimming.
       // Metas do card: 1ª página por categoria < 200 ms; offset profundo < 500 ms.
-      // CI (windows-latest) é ~8x mais lento que a máquina de dev: orçamento dedicado.
+      // Busca 300k: teto ~300 ms para as formas do critério de aceite M5-F
+      // (termo único e termo + categoria) — antes 5000 ms com o full-scan LIKE.
+      // A forma pesada (grupo: 100k correspondências, count + ordenação de 100k
+      // chaves) tem orçamento próprio; o LIKE antigo gastava ~5 s nela.
+      // CI (windows-latest) é ~8x mais lento que a máquina de dev: orçamento
+      // dedicado.
       const syncBudget = process.env.CI ? 300_000 : 120_000;
+      const searchBudget = process.env.CI ? 2_400 : 300;
+      const searchGroupBudget = process.env.CI ? 16_000 : 2_000;
       expect(syncMs).toBeLessThan(syncBudget);
       expect(queryMs).toBeLessThan(2_000);
       expect(groupsMs).toBeLessThan(5_000);
-      expect(searchMs).toBeLessThan(5_000);
+      expect(searchMs).toBeLessThan(searchBudget);
+      expect(searchGroupMs).toBeLessThan(searchGroupBudget);
+      expect(searchCatMs).toBeLessThan(searchBudget);
       expect(catFirstMs).toBeLessThan(200);
       expect(catMs).toBeLessThan(500);
     },
