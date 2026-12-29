@@ -25,6 +25,23 @@ export interface MockOptions {
   invalidBinary?: boolean;
   /** Callback invocado a cada `player.setViewport()` (permite asserções de sincronização). */
   viewportListener?: (bounds: PlayerViewportBounds) => void;
+  /**
+   * Quantidade de grupos gerados para itens ao vivo (padrão 5). Valores
+   * grandes exercitam `listGroups` com centenas de grupos.
+   */
+  groupCount?: number;
+  /**
+   * Mensagem de falha do próximo `syncSource` (consumida na primeira
+   * tentativa): simula falha de download grande (timeout de chunk, disco
+   * cheio) — a fonte recebe `lastError` e o re-sync seguinte funciona.
+   */
+  failSyncWith?: string;
+  /**
+   * Atraso (ms) entre as fases do progresso de sync emitido pelo mock
+   * (padrão 0). Valores maiores deixam os estados intermediários
+   * determinísticos para testes de UI.
+   */
+  syncProgressDelayMs?: number;
 }
 
 export const DEMO_SOURCE_ID = 'src-demo';
@@ -66,6 +83,7 @@ function makeItem(
   index: number,
   category: MediaCategory,
   seedOffset: number,
+  groupCount?: number,
 ): MediaItem {
   const rand = mulberry32(seedOffset + index * 7919);
   const id = `mock-${sourceId}-${category}-${index}`;
@@ -80,7 +98,10 @@ function makeItem(
   };
 
   if (category === 'live') {
-    const group = LIVE_GROUPS[index % LIVE_GROUPS.length] ?? 'Geral';
+    const group =
+      groupCount != null && groupCount > LIVE_GROUPS.length
+        ? `Grupo ${((index % groupCount) + 1).toString().padStart(3, '0')}`
+        : (LIVE_GROUPS[index % LIVE_GROUPS.length] ?? 'Geral');
     base.title = `Canal ${index + 1} HD`;
     base.groupTitle = group;
     base.tvgId = `canal${index + 1}@demo.local`;
@@ -111,10 +132,15 @@ function makeItem(
   return base;
 }
 
-export function generateDemoItems(sourceId: string, count: number, only?: MediaCategory): MediaItem[] {
+export function generateDemoItems(
+  sourceId: string,
+  count: number,
+  only?: MediaCategory,
+  groupCount?: number,
+): MediaItem[] {
   const items: MediaItem[] = [];
   for (let index = 0; index < count; index += 1) {
-    items.push(makeItem(sourceId, index, categoryForIndex(index, only), sourceId.length * 104729));
+    items.push(makeItem(sourceId, index, categoryForIndex(index, only), sourceId.length * 104729, groupCount));
   }
   return items;
 }

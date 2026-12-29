@@ -4,7 +4,6 @@ import type {
   CreatePlaylistSourceInput,
   EngineDiagnostics,
   GroupSummary,
-  IptvBridgeApi,
   MediaCategory,
   MediaItem,
   PlayMediaRequest,
@@ -22,11 +21,14 @@ import {
   makeDemoSources,
   type MockOptions,
 } from './mockData.js';
+import type { IptvBridgeApiWithProgress, PlaylistSyncProgress } from './progress.js';
 
 export type { MockOptions };
 
 const DEFAULT_ITEM_COUNT = 320;
 const PAGE_LIMIT_CLAMP = 500;
+/** Tamanho simulado do download remoto do mock (fase 'download' do progresso). */
+const MOCK_DOWNLOAD_TOTAL_BYTES = 24_000_000;
 
 function clampLimit(limit: number | undefined): number {
   if (limit == null || !Number.isFinite(limit) || limit <= 0) return 100;
@@ -48,9 +50,12 @@ function matchesSearch(item: MediaItem, search: string): boolean {
  * (navegador/Vite) sem o preload do Electron. Gera dados realistas de Canais,
  * Filmes e Séries e suporta catálogos de 10.000+ itens via `itemCount`.
  */
-export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
+export function createMockBridge(options: MockOptions = {}): IptvBridgeApiWithProgress {
   const itemCount = options.itemCount ?? DEFAULT_ITEM_COUNT;
   const onlyCategory = options.onlyCategory;
+  const groupCount = options.groupCount;
+  let failSyncWith = options.failSyncWith;
+  const syncProgressDelayMs = options.syncProgressDelayMs ?? 0;
   const initialEngineAvailable = options.engineAvailable ?? true;
   const defaultBinaryPath = options.binaryPath ?? 'C:\\Tools\\mpv\\mpv.exe';
   let engineAvailable = initialEngineAvailable;
@@ -68,11 +73,24 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
   const viewportListener = options.viewportListener;
 
   const sources: PlaylistSource[] = makeDemoSources();
-  const items: MediaItem[] = generateDemoItems(DEMO_SOURCE_ID, itemCount, onlyCategory);
+  const items: MediaItem[] = generateDemoItems(DEMO_SOURCE_ID, itemCount, onlyCategory, groupCount);
   sources[0]!.itemCount = items.length;
+  // Mantém o catálogo ordenado por título: `filter` preserva a ordem, então as
+  // páginas de `catalog.query` dispensam re-ordenação (crucial em 300k itens).
+  items.sort((a, b) => a.title.localeCompare(b.title, 'pt-BR'));
 
   let nextSourceNumber = 1;
   const listeners = new Set<(state: PlayerState) => void>();
+  const progressListeners = new Set<(progress: PlaylistSyncProgress) => void>();
+
+  function emitProgress(progress: PlaylistSyncProgress): void {
+    for (const listener of progressListeners) listener(progress);
+  }
+
+  /** Pausa entre fases do progresso do mock (0 ms por padrão). */
+  function tick(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, syncProgressDelayMs));
+  }
   // Contador monotônico de snapshots (contrato M2: `revision`).
   let revision = 0;
 
@@ -136,7 +154,7 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
   function regenerateForSource(sourceId: string, count: number, hint: string): MediaItem[] {
     const category: MediaCategory | undefined =
       hint === 'live' || hint === 'movie' || hint === 'series' ? hint : undefined;
-    return generateDemoItems(sourceId, count, category);
+    return generateDemoItems(sourceId, count, category, groupCount);
   }
 
   return {
@@ -183,7 +201,35 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
       async syncSource(sourceId: string): Promise<SyncPlaylistResult> {
         const source = findSource(sourceId);
         const started = Date.now();
+        if (failSyncWith != null) {
+          // Falha única (consumida): simula download grande que quebra no meio
+          // — a fonte recebe `lastError` e o re-sync seguinte funciona.
+          const message = failSyncWith;
+          failSyncWith = undefined;
+          emitProgress({ sourceId, phase: 'download', receivedBytes: 0, totalBytes: MOCK_DOWNLOAD_TOTAL_BYTES });
+          await tick();
+          source.lastError = message;
+          throw new Error(message);
+        }
         const count = source.id === DEMO_SOURCE_ID ? itemCount : 24;
+        if (source.kind === 'url') {
+          // Progresso de download em escala: chunks com percentual crescente.
+          emitProgress({ sourceId, phase: 'download', receivedBytes: 0, totalBytes: MOCK_DOWNLOAD_TOTAL_BYTES });
+          for (const fraction of [0.35, 0.7, 1]) {
+            await tick();
+            emitProgress({
+              sourceId,
+              phase: 'download',
+              receivedBytes: Math.round(MOCK_DOWNLOAD_TOTAL_BYTES * fraction),
+              totalBytes: MOCK_DOWNLOAD_TOTAL_BYTES,
+            });
+          }
+        }
+        await tick();
+        emitProgress({ sourceId, phase: 'parse', parsedCount: Math.floor(count / 2) });
+        await tick();
+        emitProgress({ sourceId, phase: 'parse', parsedCount: count });
+        emitProgress({ sourceId, phase: 'persist', parsedCount: count });
         const regenerated = regenerateForSource(source.id, count, source.categoryHint);
         // Preserva favoritos entre re-syncs pelo ID determinístico.
         const favorites = new Set(items.filter((item) => item.isFavorite).map((item) => item.id));
@@ -194,6 +240,7 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
           if (favorites.has(item.id)) item.isFavorite = true;
           items.push(item);
         }
+        items.sort((a, b) => a.title.localeCompare(b.title, 'pt-BR'));
         source.lastSyncedAt = new Date().toISOString();
         source.itemCount = regenerated.length;
         source.lastError = null;
@@ -203,6 +250,11 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
           warningsCount: regenerated.length % 3,
           durationMs: Date.now() - started + 42,
         };
+      },
+
+      onSyncProgress(listener: (progress: PlaylistSyncProgress) => void): () => void {
+        progressListeners.add(listener);
+        return () => progressListeners.delete(listener);
       },
 
       async pickLocalFile(): Promise<string | null> {
@@ -227,9 +279,10 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApi {
           filtered = filtered
             .filter((item) => item.lastWatchedAt != null)
             .sort((a, b) => (b.lastWatchedAt ?? '').localeCompare(a.lastWatchedAt ?? ''));
-        } else {
-          filtered = [...filtered].sort((a, b) => a.title.localeCompare(b.title, 'pt-BR'));
         }
+        // Sem `recentOnly` o array é mantido ordenado por título na geração e a
+        // cada re-sync; `filter` preserva a ordem, dispensando re-ordenação
+        // (cada página de um catálogo de 300k itens sai sem sort).
         const page = filtered.slice(offset, offset + limit);
         return { items: page.map((item) => ({ ...item })), total: filtered.length, offset, limit };
       },

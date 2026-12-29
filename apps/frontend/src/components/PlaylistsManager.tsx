@@ -1,10 +1,12 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import type {
   IptvBridgeApi,
   PlaylistCategoryHint,
   PlaylistSource,
   PlaylistSourceKind,
 } from '@iptv/contracts';
+import type { IptvBridgeApiWithProgress, PlaylistSyncProgress } from '../api/progress.js';
+import { SyncProgressBar } from './SyncProgressBar.js';
 
 interface PlaylistsManagerProps {
   bridge: IptvBridgeApi;
@@ -40,6 +42,27 @@ export function PlaylistsManager({ bridge, sources, onChanged }: PlaylistsManage
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  // Último evento de progresso por fonte (sync em escala): barra + fase ao vivo.
+  const [progressBySource, setProgressBySource] = useState<Record<string, PlaylistSyncProgress>>({});
+
+  useEffect(() => {
+    const playlists = (bridge as IptvBridgeApiWithProgress).playlists;
+    const unsubscribe = playlists.onSyncProgress?.((progress) => {
+      setProgressBySource((previous) => ({ ...previous, [progress.sourceId]: progress }));
+    });
+    return () => {
+      unsubscribe?.();
+    };
+  }, [bridge]);
+
+  const clearProgress = (sourceId: string) => {
+    setProgressBySource((previous) => {
+      if (!(sourceId in previous)) return previous;
+      const next = { ...previous };
+      delete next[sourceId];
+      return next;
+    });
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -80,6 +103,7 @@ export function PlaylistsManager({ bridge, sources, onChanged }: PlaylistsManage
   const sync = async (sourceId: string) => {
     setSyncingId(sourceId);
     setMessage(null);
+    clearProgress(sourceId);
     try {
       const result = await bridge.playlists.syncSource(sourceId);
       setMessage({
@@ -89,8 +113,12 @@ export function PlaylistsManager({ bridge, sources, onChanged }: PlaylistsManage
       onChanged();
     } catch (error) {
       setMessage({ tone: 'error', text: error instanceof Error ? error.message : String(error) });
+      // Falhas em escala (timeout de chunk, disco cheio) chegam via `lastError`
+      // da fonte: recarrega a lista para exibi-lo no card, sem travar a UI.
+      onChanged();
     } finally {
       setSyncingId(null);
+      clearProgress(sourceId);
     }
   };
 
@@ -270,7 +298,7 @@ export function PlaylistsManager({ bridge, sources, onChanged }: PlaylistsManage
                 {source.itemCount} itens • {formatDate(source.lastSyncedAt)}
               </span>
               {source.lastError ? (
-                <span className="source-error" role="alert">
+                <span className="source-error" role="alert" data-testid="source-error">
                   {source.lastError}
                 </span>
               ) : null}
@@ -288,6 +316,7 @@ export function PlaylistsManager({ bridge, sources, onChanged }: PlaylistsManage
                 {confirmRemoveId === source.id ? 'Confirmar remoção?' : 'Remover'}
               </button>
             </div>
+            {progressBySource[source.id] ? <SyncProgressBar progress={progressBySource[source.id]!} /> : null}
           </li>
         ))}
       </ul>
