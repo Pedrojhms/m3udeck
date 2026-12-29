@@ -4,9 +4,11 @@
 - **Dono:** `@tech-lead`
 
 ## Contexto
+
 Playlists públicas de IPTV (como listas M3U/M3U8 com múltiplos arquivos de Canais, Filmes e Séries) podem conter milhares de entradas, URLs instáveis, metadados inconsistentes (`group-title`, `tvg-logo`, `tvg-id`, `#EXTVLCOPT`) e atualizações frequentes via URLs raw (ex.: GitHub) ou arquivos locais.
 
 ## Decisão
+
 1. **Gerenciamento multi-playlist genérico:**
    - O aplicativo suporta cadastrar N fontes de playlist (URL remota HTTP/HTTPS ou arquivo local `.m3u`/`.m3u8`), com atualização manual e opção de atualização automática ao abrir o app.
    - Nenhuma URL de terceiros fica hardcoded como obrigatória no código-fonte: fontes iniciais podem ser cadastradas pelo usuário ou importadas via presets opcionais na interface.
@@ -22,3 +24,21 @@ Playlists públicas de IPTV (como listas M3U/M3U8 com múltiplos arquivos de Can
 4. **Persistência e Performance:**
    - Salvar catálogo sincronizado, favoritos, histórico (último canal/posição) e preferências no diretório `app.getPath('userData')` (em SQLite ou armazenamento estruturado em JSON/NDJSON gerenciado pelo backend).
    - Consultas de listagem/busca devem suportar paginação/filtro eficiente para listas com 10.000+ itens sem travar a UI (e a lista no React deve usar virtualização).
+
+## Evolução (M3 — escala 300k+)
+
+A decisão 4 foi concretizada no Marco 3 com os seguintes desdobramentos (sem alterar a
+decisão original):
+
+- **Parser streaming:** a leitura do arquivo é incremental (`apps/backend/src/parser/`) —
+  listas de dezenas de MB / centenas de milhares de entradas nunca são carregadas
+  inteiras em memória.
+- **SQLite como backend primário:** o `Store` usa `node:sqlite` para catálogo, favoritos,
+  histórico e preferências, com **fallback NDJSON legado** (mesma API) quando o runtime
+  não expõe `node:sqlite`. O legado também opera em streaming (sem `loadItems()` por
+  operação).
+- **Indexação e consultas paginadas:** queries de catálogo, grupos e busca por id com
+  paginação e heap determinístico, validadas por testes de escala com 300k+ itens
+  (smoke de heap incluído).
+- **Progresso de sincronização:** evento `iptv:playlist:sync-progress` + barra na UI
+  para sincronizações longas.

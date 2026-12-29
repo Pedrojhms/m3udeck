@@ -4,9 +4,11 @@
 - **Dono:** `@tech-lead`
 
 ## Contexto
+
 Precisamos de um aplicativo desktop nativo para Windows capaz de ler e reproduzir playlists Extended M3U / M3U8 (Canais ao vivo, Filmes e Séries). Streams IPTV brasileiros frequentemente combinam HLS (`.m3u8`), MPEG-TS (`.ts`), MP4/MKV, codecs H.264/H.265 (HEVC), áudio AAC/AC3/EAC3, múltiplas faixas de áudio/legenda e headers HTTP específicos (`User-Agent`, `Referer`). O player HTML5 nativo do Chromium (`<video>`) falha em grande parte desses formatos.
 
 ## Decisão
+
 1. **Shell e UI:** Electron + TypeScript (`strict: true`) + React + Vite.
    - `apps/backend/`: Electron Main + Preload + serviços de domínio (parser M3U, sincronizador HTTP sem CORS, persistência local, controlador `mpv`).
    - `apps/frontend/`: UI React isolada (`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`), comunicando-se exclusivamente via `window.iptvApi` definido em `packages/contracts/`.
@@ -22,3 +24,13 @@ Precisamos de um aplicativo desktop nativo para Windows capaz de ler e reproduzi
 - Sempre iniciar `mpv` com `spawn(mpvPath, args, { shell: false })`.
 - Nunca aceitar URLs iniciadas por `-` ou esquemas fora da allowlist (`http:`, `https:`, ou arquivo local importado explicitamente).
 - Sempre encerrar o processo `mpv` filho ao fechar a janela (`before-quit` / `window-all-closed`) para não deixar processos zumbis no Windows.
+
+## Notas de implementação (M2–M4)
+
+- Os comandos de IPC do mpv usam a forma **array** (`['loadfile', url, 'replace']`,
+  `['observe_property', id, prop]`, `['seek', start, 'absolute']` pós-loadfile para
+  posição inicial): o bundle mpv v0.42 rejeita a forma objeto `{name:...}` e opções no
+  `loadfile`.
+- A versão do binário bundled é fixada e verificada por SHA-256 em
+  `scripts/release/mpv-manifest.json` (ADR-003 §3); a ordem de descoberta acima não
+  mudou.
