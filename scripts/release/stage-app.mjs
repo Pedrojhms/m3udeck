@@ -94,6 +94,17 @@ function copyBackendDist(srcDir, destDir) {
 copyBackendDist(backendDist, path.join(releaseAppDir, 'dist'));
 
 // 2. Renderer (Vite) inteiro.
+// Guarda determinística: o renderer é carregado via file:/// (win.loadFile),
+// então caminhos absolutos "/assets/..." quebrariam o bundle (tela escura).
+// Falha o build se o index.html sair com src/href absolutos.
+{
+  const indexHtml = readFileSync(path.join(frontendDist, 'index.html'), 'utf8');
+  if (/src="\/assets\/|href="\/assets\//.test(indexHtml)) {
+    throw new Error(
+      'renderer/index.html com caminhos absolutos de assets — espera-se base: "./" no vite.config.ts (caminhos ./assets/...).',
+    );
+  }
+}
 cpSync(frontendDist, path.join(releaseAppDir, 'renderer'), { recursive: true });
 
 // 3. node_modules de produção, com resolução recursiva de dependências.

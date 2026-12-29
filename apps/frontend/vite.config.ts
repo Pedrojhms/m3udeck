@@ -6,6 +6,10 @@ const port = Number(process.env.VITE_PORT ?? 5173);
 
 export default defineConfig({
   plugins: [react()],
+  // Caminhos relativos nos assets: sob file:/// (win.loadFile no app.asar)
+  // caminhos absolutos "/assets/..." resolvem para a raiz do disco e a
+  // interface React não carrega (tela escura). Vale para dev e empacotado.
+  base: './',
   server: {
     port,
     strictPort: false,
