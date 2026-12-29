@@ -114,7 +114,7 @@ function makeItem(
     base.title = `${adj} ${noun}`;
     base.groupTitle = MOVIE_GROUPS[index % MOVIE_GROUPS.length] ?? 'Drama';
     base.streamUrl = `https://stream.demo.local/movies/${index + 1}.mp4`;
-    base.headers = { userAgent: 'IPTVWindowsPlayer/1.0' };
+    base.headers = { userAgent: 'M3UDeck/1.0' };
   } else {
     const seriesName = SERIES_NAMES[index % SERIES_NAMES.length] ?? 'Rede Livre';
     const season = (index % 3) + 1;
