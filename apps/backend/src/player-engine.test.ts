@@ -150,6 +150,10 @@ interface HarnessOptions {
   probeStdout?: string | null;
   /** Pre-seed do settings.json antes da construção do motor (nitpick 3). */
   settings?: PlayerSettings;
+  /** Diretório de logs do app: ativa `--log-file` por processo (t_abf1f2be). */
+  logDir?: string | null;
+  /** Backoff de reconexão ao vivo em ms (índice = tentativa - 1). */
+  reconnectBackoffMs?: readonly number[];
 }
 
 interface Harness {
@@ -223,6 +227,10 @@ async function makeHarness(options: HarnessOptions = {}): Promise<Harness> {
     env: { PATH: '' },
     spawn,
     pipeNamePrefix,
+    ...(options.logDir !== undefined ? { logDir: options.logDir } : {}),
+    ...(options.reconnectBackoffMs !== undefined
+      ? { reconnectBackoffMs: options.reconnectBackoffMs }
+      : {}),
     ...(options.connectPipe !== undefined ? { connectPipe: options.connectPipe } : {}),
   });
   if (options.withBinary !== false) {
@@ -292,6 +300,8 @@ describe('MpvPlayerEngine', () => {
       binaryPath: null,
       version: null,
       errorMessage: MISSING_BINARY_MESSAGE,
+      logFile: null,
+      logMessages: [],
     });
   });
 
@@ -1016,6 +1026,172 @@ describe('MpvPlayerEngine', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(outro.engine.getState().status).toBe('error');
     expect(outro.engine.getState().errorMessage).toBe('Erro ao reproduzir a mídia');
+  });
+
+  // ------------------------------------------------------------ rodada 5 (t_abf1f2be)
+
+  it('args resilientes validados no 0.42 e UA padrão quando o item não traz EXTVLCOPT', async () => {
+    const harness = await makeHarness();
+    await harness.engine.play({ itemId: 'a', title: 'Canal A', streamUrl: 'https://a.b/a.ts' });
+    const { args } = harness.playerProcesses[0]!;
+    expect(args).toContain('--probesize=50000000');
+    expect(args).toContain('--network-timeout=10');
+    expect(args).toContain('--cache=yes');
+    expect(args).toContain('--demuxer-max-bytes=67108864');
+    expect(args).toContain(
+      '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=4,analyzeduration=10000000',
+    );
+    // sem headers no item: UA padrão do libavformat (alguns CDNs rejeitam sem UA)
+    expect(args).toContain('--user-agent=Lavf/60.16.100');
+    // com headers do item: o UA do item vence, sem duplicar a flag
+    const outro = await makeHarness();
+    await outro.engine.play({
+      itemId: 'b',
+      title: 'B',
+      streamUrl: 'https://a.b/b.ts',
+      headers: { userAgent: 'IPTV/1.0' },
+    });
+    const argsB = outro.playerProcesses[0]!.args;
+    expect(argsB).toContain('--user-agent=IPTV/1.0');
+    expect(argsB.filter((arg) => arg.startsWith('--user-agent='))).toHaveLength(1);
+  });
+
+  it('hwdec: título H265 vai para software decode; demais mantêm auto-safe', async () => {
+    const harness = await makeHarness();
+    await harness.engine.play({
+      itemId: 'h265',
+      title: 'PLAYBOY FHD [H265]',
+      streamUrl: 'https://a.b/h265.ts',
+    });
+    expect(harness.playerProcesses[0]!.args).toContain('--hwdec=no');
+    const outro = await makeHarness();
+    await outro.engine.play({ itemId: 'h264', title: 'Canal HD', streamUrl: 'https://a.b/a.ts' });
+    expect(outro.playerProcesses[0]!.args).toContain('--hwdec=auto-safe');
+  });
+
+  it('observabilidade: --log-file por processo, ring buffer de log-message sanitizado', async () => {
+    const logDir = mkdtempSync(path.join(tmpdir(), 'iptv-engine-logs-'));
+    const harness = await makeHarness({ logDir });
+    await playAndLoad(harness);
+    const { args } = harness.playerProcesses[0]!;
+    const logArg = args.find((arg) => arg.startsWith('--log-file='));
+    expect(logArg).toBeDefined();
+    expect(logArg!.slice('--log-file='.length)).toBe(
+      path.join(logDir, `mpv-${process.pid}-1.log`),
+    );
+    expect(args).toContain('--msg-level=all=v');
+    // request_log_messages é assinado após o connect
+    expect(lastServer(harness).commands).toContainEqual(['request_log_messages', true, 'v', 'v', 0]);
+    // log-message entra no ring buffer com URL/credencial mascaradas
+    lastServer(harness).pushEvent({
+      event: 'log-message',
+      level: 'error',
+      prefix: 'curl',
+      text: '[curl] Could not resolve hostname celoricdn.online:80 http://user:pass@host/x.ts',
+    });
+    await waitFor(() => (harness.engine.getDiagnostics().logMessages ?? []).length === 1);
+    const messages = harness.engine.getDiagnostics().logMessages!;
+    expect(messages[0]).toContain('[error] curl');
+    expect(messages[0]).toContain('Could not resolve hostname');
+    expect(messages[0]).not.toContain('http://');
+    expect(messages[0]).not.toContain('user:pass');
+    expect(harness.engine.getDiagnostics().logFile).toBe(
+      path.join(logDir, `mpv-${process.pid}-1.log`),
+    );
+    rmSync(logDir, { recursive: true, force: true });
+  });
+
+  it('ao vivo: eof transitório reconecta com backoff e file-loaded limpa a tentativa', async () => {
+    const harness = await makeHarness({ reconnectBackoffMs: [5, 10, 15] });
+    await harness.engine.play({
+      itemId: 'live-1',
+      title: 'Ao vivo',
+      streamUrl: 'https://a.b/l.ts',
+      category: 'live',
+    });
+    const server = lastServer(harness);
+    server.pushEvent({ event: 'file-loaded' });
+    await waitFor(() => harness.engine.getState().status === 'playing');
+    // queda: eof do servidor → buffering + indicador de reconexão na UI
+    server.pushEvent({ event: 'end-file', reason: 'eof' });
+    await waitFor(() => harness.engine.getState().status === 'buffering');
+    expect(harness.engine.getState().reconnectAttempt).toBe(1);
+    // após o backoff, loadfile replace é reenviado no mesmo processo
+    await waitFor(() =>
+      server.commands.filter((command) => commandName(command) === 'loadfile').length === 2,
+    );
+    // stream voltou: tentativa limpa e estado playing
+    server.pushEvent({ event: 'file-loaded' });
+    await waitFor(() => harness.engine.getState().status === 'playing');
+    expect(harness.engine.getState().reconnectAttempt).toBeNull();
+  });
+
+  it('ao vivo: três quedas esgotam a reconexão e motivam o erro pelo ring buffer', async () => {
+    const harness = await makeHarness({ reconnectBackoffMs: [5, 10, 15] });
+    await harness.engine.play({
+      itemId: 'live-1',
+      title: 'Ao vivo',
+      streamUrl: 'https://a.b/l.ts',
+      category: 'live',
+    });
+    const server = lastServer(harness);
+    server.pushEvent({ event: 'file-loaded' });
+    await waitFor(() => harness.engine.getState().status === 'playing');
+    // motivo derivado do log do mpv (DNS morto, como no probe p1)
+    server.pushEvent({
+      event: 'log-message',
+      level: 'error',
+      prefix: 'curl',
+      text: '[curl] Could not resolve hostname celoricdn.online',
+    });
+    // loadfile passa a falhar: cada tentativa de reconexão esgota e reagenda
+    server.failCommands.add('loadfile');
+    server.pushEvent({ event: 'end-file', reason: 'eof' });
+    await waitFor(() => harness.engine.getState().status === 'error', 3000);
+    expect(harness.engine.getState().errorMessage).toBe(
+      'Canal offline: o hostname do servidor não resolve',
+    );
+    expect(harness.engine.getState().reconnectAttempt).toBeNull();
+    // três tentativas de reconexão além da primeira: loadfile inicial + 3
+    expect(server.commands.filter((command) => commandName(command) === 'loadfile')).toHaveLength(4);
+  });
+
+  it('ao vivo: morte do processo também reconecta em vez de erro genérico', async () => {
+    const harness = await makeHarness({ reconnectBackoffMs: [5, 10, 15] });
+    await harness.engine.play({
+      itemId: 'live-1',
+      title: 'Ao vivo',
+      streamUrl: 'https://a.b/l.ts',
+      category: 'live',
+    });
+    lastServer(harness).pushEvent({ event: 'file-loaded' });
+    await waitFor(() => harness.engine.getState().status === 'playing');
+    harness.playerProcesses[0]!.control.emitClose(1);
+    await waitFor(() => harness.engine.getState().status === 'buffering');
+    expect(harness.engine.getState().reconnectAttempt).toBe(1);
+    // respawna e recarrega o mesmo stream; o client do processo novo conecta
+    // de forma assíncrona — espera o socket antes de emitir file-loaded
+    await waitFor(() => harness.playerProcesses.length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    lastServer(harness).pushEvent({ event: 'file-loaded' });
+    await waitFor(() => harness.engine.getState().status === 'playing');
+    expect(harness.engine.getState().reconnectAttempt).toBeNull();
+  });
+
+  it('guarda defensiva: startPositionSec é ignorada em itens ao vivo', async () => {
+    const harness = await makeHarness();
+    await harness.engine.play({
+      itemId: 'live-1',
+      title: 'Ao vivo',
+      streamUrl: 'https://a.b/l.ts',
+      category: 'live',
+      startPositionSec: 30,
+    });
+    // loadfile sem options posicionais: nenhum start= para canal ao vivo
+    expect(lastServer(harness).commands).toContainEqual(['loadfile', 'https://a.b/l.ts', 'replace']);
+    // posição ao vivo não polui o histórico: troca de item não grava nada
+    await harness.engine.play({ itemId: 'movie-1', title: 'Filme', streamUrl: 'https://a.b/m.ts' });
+    expect(harness.store.loadHistory()['live-1']).toBeUndefined();
   });
 });
 

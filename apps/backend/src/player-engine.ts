@@ -1,6 +1,9 @@
 import { randomBytes } from 'node:crypto';
+import { mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import type {
   EngineDiagnostics,
+  MediaCategory,
   MediaItem,
   MediaTrack,
   PlayMediaRequest,
@@ -22,6 +25,78 @@ export const INVALID_BINARY_MESSAGE = 'Binário mpv inválido: não respondeu a 
 export const UNEXPECTED_EXIT_MESSAGE = 'Processo mpv terminou inesperadamente';
 export const PIPE_CONNECT_ERROR_MESSAGE = 'Falha ao conectar ao pipe do mpv';
 export const MEDIA_ERROR_MESSAGE = 'Erro ao reproduzir a mídia';
+
+/** Tamanho do ring buffer de mensagens de log do mpv exposto em diagnósticos. */
+export const LOG_RING_SIZE = 200;
+/** Tentativas máximas de reconexão para canais ao vivo (backoff 1/2/4 s). */
+export const RECONNECT_MAX_ATTEMPTS = 3;
+const DEFAULT_RECONNECT_BACKOFF_MS: readonly number[] = [1000, 2000, 4000];
+/** User-Agent padrão quando o item não traz `#EXTVLCOPT` (UA do libavformat). */
+export const DEFAULT_USER_AGENT = 'Lavf/60.16.100';
+/** Logs mpv mais antigos que 7 dias são podados na construção do motor. */
+const LOG_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Args de resiliência validados no mpv 0.42 bundled (probe t_abf1f2be):
+ * probe maior contra TS ao vivo com PPS atrasado, timeout de rede, cache do
+ * demuxer e reconexão lavf. `analyzeduration` só existe como opção lavf —
+ * `--analyzeduration` puro derruba o spawn com "option not found".
+ */
+const RESILIENT_ARGS: readonly string[] = [
+  '--probesize=50000000',
+  '--network-timeout=10',
+  '--cache=yes',
+  '--demuxer-max-bytes=67108864',
+  '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=4,analyzeduration=10000000',
+];
+
+const H265_TITLE_RE = /h[.\- _]?265|hevc/i;
+
+/** H.265 vai para decode por software: o auto-safe do d3d11 escurece a viewport em alguns drivers. */
+export function hwdecArgFor(title: string | null | undefined): string {
+  return title !== null && title !== undefined && H265_TITLE_RE.test(title)
+    ? '--hwdec=no'
+    : '--hwdec=auto-safe';
+}
+
+/** Mascara URLs e credenciais antes de expor mensagens de log na UI. */
+export function sanitizeLogText(text: string): string {
+  return text
+    .replace(/https?:\/\/[^\s'"]+/gi, '[url]')
+    .replace(/\b[^\s:'"]+:[^\s:'"]+@[^\s:'"]+/g, '[cred]');
+}
+
+/** Motivo resumido (sem URL) derivado do ring buffer de logs do mpv. */
+export function summarizeLogReason(messages: readonly string[]): string | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (/could not resolve hostname/i.test(message)) {
+      return 'Canal offline: o hostname do servidor não resolve';
+    }
+    if (/connection refused/i.test(message)) {
+      return 'Conexão recusada pelo servidor do canal';
+    }
+    if (/timed?\s?out/i.test(message)) {
+      return 'Timeout de rede ao conectar no canal';
+    }
+    if (/\b401\b|unauthorized/i.test(message)) {
+      return 'Autenticação recusada pelo servidor (401)';
+    }
+    if (/\b403\b|forbidden/i.test(message)) {
+      return 'Acesso negado pelo servidor do canal (403)';
+    }
+    if (/\b404\b|not found/i.test(message)) {
+      return 'Canal não encontrado no servidor (404)';
+    }
+    if (/no frame|non-existing pps|corrupt/i.test(message)) {
+      return 'Fluxo de vídeo corrompido ou incompleto';
+    }
+    if (/\beof\b|end of file/i.test(message)) {
+      return 'O servidor encerrou a transmissão';
+    }
+  }
+  return null;
+}
 
 /** Propriedades observadas via `observe_property` após o connect (B2). */
 const OBSERVED_PROPERTIES = [
@@ -72,6 +147,10 @@ export interface PlayerEngineDeps {
   spawn?: SpawnFn;
   connectPipe?: (pipeName: string) => IpcClient;
   pipeNamePrefix?: string;
+  /** Diretório de logs do app: um `--log-file` por processo mpv. */
+  logDir?: string | null;
+  /** Backoff de reconexão ao vivo em ms (índice = tentativa - 1). */
+  reconnectBackoffMs?: readonly number[];
 }
 
 interface RunningProcess {
@@ -185,6 +264,17 @@ export class MpvPlayerEngine implements IPlayerEngine {
   private revision = 0;
   /** Serializa ensureProcess/killProcess para evitar processos órfãos em chamadas concorrentes. */
   private lifecycle: Promise<void> = Promise.resolve();
+  private readonly logDir: string | null;
+  private readonly reconnectBackoffMs: readonly number[];
+  /** Ring buffer sanitizado de `log-message` do mpv (mais antiga primeiro). */
+  private readonly logRing: string[] = [];
+  private currentLogFile: string | null = null;
+  private currentCategory: MediaCategory = 'movie';
+  private currentUrl = '';
+  private currentHeaders: StreamHttpHeaders | undefined = undefined;
+  private currentTitle: string | null = null;
+  private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(deps: PlayerEngineDeps) {
     this.store = deps.store;
@@ -194,6 +284,9 @@ export class MpvPlayerEngine implements IPlayerEngine {
     this.spawnFn = deps.spawn ?? defaultSpawn;
     this.connectPipe = deps.connectPipe ?? ((pipeName) => new MpvIpcClient(pipeName));
     this.pipeNamePrefix = deps.pipeNamePrefix ?? '\\\\.\\pipe\\iptv-player-mpv';
+    this.logDir = deps.logDir ?? null;
+    this.reconnectBackoffMs = deps.reconnectBackoffMs ?? DEFAULT_RECONNECT_BACKOFF_MS;
+    if (this.logDir !== null) this.pruneOldLogs();
 
     this.state = {
       status: 'missing_binary',
@@ -288,6 +381,7 @@ export class MpvPlayerEngine implements IPlayerEngine {
     return {
       ...this.state,
       revision: this.revision,
+      reconnectAttempt: this.state.reconnectAttempt ?? null,
       tracks: this.state.tracks.map((track) => ({ ...track })),
     };
   }
@@ -312,6 +406,8 @@ export class MpvPlayerEngine implements IPlayerEngine {
       binaryPath,
       version: this.version,
       errorMessage,
+      logFile: this.currentLogFile,
+      logMessages: [...this.logRing],
     };
   }
 
@@ -332,6 +428,7 @@ export class MpvPlayerEngine implements IPlayerEngine {
     const previous = this.state.engineBinaryPath;
     // captura os headers ANTES do kill: o respawn durante reprodução os preserva
     const headers = this.activeHeaders;
+    const title = this.currentTitle;
     const wasPlaying = this.mediaLoaded;
     this.rediscover();
     if (this.running !== null && this.state.engineBinaryPath !== previous) {
@@ -343,7 +440,7 @@ export class MpvPlayerEngine implements IPlayerEngine {
         this.state.status = 'idle';
       }
       if (this.state.engineBinaryPath !== null) {
-        void this.ensureProcess(headers).catch(() => {
+        void this.ensureProcess(headers, title).catch(() => {
           // erro já refletido no estado via onProcessError/onProcessClose
         });
       }
@@ -380,6 +477,11 @@ export class MpvPlayerEngine implements IPlayerEngine {
     this.mediaLoaded = false;
     this.intentionalStop = true;
     this.pendingStartPositionSec = null;
+    this.cancelReconnect();
+    this.currentCategory = 'movie';
+    this.currentUrl = '';
+    this.currentHeaders = undefined;
+    this.currentTitle = null;
     this.state.currentItemId = null;
     this.state.currentTitle = null;
     this.state.positionSec = 0;
@@ -414,8 +516,8 @@ export class MpvPlayerEngine implements IPlayerEngine {
 
   // ------------------------------------------------------------- processo
 
-  private ensureProcess(headers?: StreamHttpHeaders): Promise<RunningProcess> {
-    const task = this.lifecycle.then(() => this.ensureProcessInner(headers));
+  private ensureProcess(headers?: StreamHttpHeaders, title?: string | null): Promise<RunningProcess> {
+    const task = this.lifecycle.then(() => this.ensureProcessInner(headers, title));
     this.lifecycle = task.then(
       () => undefined,
       () => undefined,
@@ -423,7 +525,7 @@ export class MpvPlayerEngine implements IPlayerEngine {
     return task;
   }
 
-  private async ensureProcessInner(headers?: StreamHttpHeaders): Promise<RunningProcess> {
+  private async ensureProcessInner(headers?: StreamHttpHeaders, title?: string | null): Promise<RunningProcess> {
     if (this.running !== null) {
       if (headersEqual(this.activeHeaders, headers)) {
         return this.running;
@@ -435,13 +537,27 @@ export class MpvPlayerEngine implements IPlayerEngine {
     this.pipeSeq += 1;
     const suffix = randomBytes(4).toString('hex');
     const pipeName = `${this.pipeNamePrefix}-${process.pid}-${this.pipeSeq}-${suffix}`;
+    // observabilidade: um arquivo de log por processo no diretório de logs do
+    // app (podado após 7 dias); sem logDir configurado, segue sem --log-file.
+    const logFile =
+      this.logDir === null ? null : join(this.logDir, `mpv-${process.pid}-${this.pipeSeq}.log`);
+    if (logFile !== null) {
+      try {
+        mkdirSync(this.logDir!, { recursive: true });
+      } catch {
+        // sem permissão de escrita: segue sem --log-file
+      }
+    }
     const args: string[] = [
       `--wid=${hwnd}`,
       `--input-ipc-server=${pipeName}`,
-      '--hwdec=auto-safe',
+      // política hwdec: H.265 vai para software decode (o auto-safe do d3d11
+      // escurece a viewport em alguns drivers); demais canais mantêm auto-safe
+      hwdecArgFor(title),
       '--osc=no',
       '--idle=yes',
       '--force-window=yes',
+      ...RESILIENT_ARGS,
       // endurecimento (sem config/scripts externos nem bindings de teclado que
       // encerrariam o mpv com uma tecla):
       '--no-config',
@@ -450,15 +566,22 @@ export class MpvPlayerEngine implements IPlayerEngine {
       '--input-default-bindings=no',
       '--input-vo-keyboard=no',
       '--terminal=no',
+      // UA padrão quando o item não traz #EXTVLCOPT: alguns CDNs rejeitam
+      // requisições sem User-Agent (probe t_abf1f2be)
+      ...(headers?.userAgent ? [] : [`--user-agent=${DEFAULT_USER_AGENT}`]),
       // casa o estado atual do motor: volume/mute do usuário sobrevivem ao
       // respawn (R2-B6) em vez de sempre voltar a 80/no-mute
       `--volume=${this.state.volume}`,
       `--mute=${this.state.muted ? 'yes' : 'no'}`,
       ...buildHeaderArgs(headers),
     ];
+    if (logFile !== null) {
+      args.push(`--log-file=${logFile}`, '--msg-level=all=v');
+    }
     const child = this.spawnFn(binaryPath, args, { shell: false, windowsHide: true, stdio: 'ignore' });
     const client = this.connectPipe(pipeName);
     const running: RunningProcess = { child, client, pipeName };
+    this.currentLogFile = logFile;
     // registra ANTES do await connect: callbacks de processo concorrentes
     // encontram a identidade correta e não derrubam outro processo (B5).
     this.running = running;
@@ -468,6 +591,9 @@ export class MpvPlayerEngine implements IPlayerEngine {
     try {
       await client.connect();
       await this.registerObservers(client);
+      // observabilidade: assina os log-message do mpv via JSON IPC (ring
+      // buffer sanitizado exposto em diagnósticos); melhor esforço.
+      await client.send(['request_log_messages', true, 'v', 'v', 0]).catch(() => undefined);
     } catch (error) {
       client.close();
       child.kill();
@@ -506,6 +632,11 @@ export class MpvPlayerEngine implements IPlayerEngine {
     }
     this.activeHeaders = undefined;
     this.mediaLoaded = false;
+    // ao vivo: morte do processo é queda transitória — reconecta com backoff
+    if (this.currentCategory === 'live' && !this.intentionalStop) {
+      this.scheduleReconnect();
+      return;
+    }
     this.state.status = 'error';
     this.state.errorMessage = `Falha no processo mpv: ${error.message}`;
     this.emit();
@@ -519,6 +650,11 @@ export class MpvPlayerEngine implements IPlayerEngine {
     this.mediaLoaded = false;
     if (this.intentionalStop) {
       this.state.status = 'idle';
+    } else if (this.currentCategory === 'live') {
+      // eof silencioso do servidor ou morte do filho: reconexão com backoff
+      // em vez de erro genérico (sintoma "carrega ~2 s e morre")
+      this.scheduleReconnect();
+      return;
     } else {
       this.state.status = 'error';
       this.state.errorMessage = UNEXPECTED_EXIT_MESSAGE;
@@ -530,6 +666,10 @@ export class MpvPlayerEngine implements IPlayerEngine {
 
   private onMpvEvent(event: IpcEvent, running: RunningProcess): void {
     if (this.running !== running) return; // eventos de processo antigo: ignora
+    if (event.event === 'log-message') {
+      this.pushLogMessage(event);
+      return;
+    }
     if (event.event === 'property-change') {
       const name = event.name;
       const data = event.data;
@@ -603,6 +743,8 @@ export class MpvPlayerEngine implements IPlayerEngine {
     }
     if (event.event === 'file-loaded') {
       this.mediaLoaded = true;
+      // stream voltou: reconexão (se havia) é concluída com sucesso
+      this.cancelReconnect();
       this.state.status = 'playing';
       this.state.errorMessage = null;
       this.emit();
@@ -619,6 +761,16 @@ export class MpvPlayerEngine implements IPlayerEngine {
     if (event.event === 'end-file') {
       const reason = typeof event['reason'] === 'string' ? event['reason'] : '';
       this.mediaLoaded = false;
+      // ao vivo: eof do servidor ou erro de reprodução são quedas transitórias
+      // — reconexão com backoff 1/2/4 s (máx 3) em vez de morte silenciosa
+      if (
+        this.currentCategory === 'live' &&
+        !this.intentionalStop &&
+        (reason === 'eof' || reason === 'error')
+      ) {
+        this.scheduleReconnect();
+        return;
+      }
       if (reason === 'eof') {
         this.state.status = 'ended';
         this.recordHistory();
@@ -673,11 +825,102 @@ export class MpvPlayerEngine implements IPlayerEngine {
     }
   }
 
+  // ----------------------------------------------------- observabilidade
+
+  private pushLogMessage(event: IpcEvent): void {
+    const level = typeof event['level'] === 'string' ? event['level'] : 'info';
+    const prefix = typeof event['prefix'] === 'string' ? event['prefix'] : '';
+    const text = typeof event['text'] === 'string' ? event['text'] : '';
+    const line = sanitizeLogText(`[${level}]${prefix.length > 0 ? ` ${prefix}` : ''} ${text}`.trim());
+    this.logRing.push(line);
+    if (this.logRing.length > LOG_RING_SIZE) {
+      this.logRing.splice(0, this.logRing.length - LOG_RING_SIZE);
+    }
+  }
+
+  /** Poda logs mpv antigos (>7 dias) do diretório de logs na construção. */
+  private pruneOldLogs(): void {
+    if (this.logDir === null) return;
+    try {
+      const cutoff = Date.now() - LOG_MAX_AGE_MS;
+      for (const name of readdirSync(this.logDir)) {
+        if (!name.startsWith('mpv-') || !name.endsWith('.log')) continue;
+        const full = join(this.logDir, name);
+        try {
+          if (statSync(full).mtimeMs < cutoff) unlinkSync(full);
+        } catch {
+          // arquivo pode ter sido removido entre readdir e stat
+        }
+      }
+    } catch {
+      // diretório pode ainda não existir
+    }
+  }
+
+  // ------------------------------------------------------------- reconexão
+
+  private cancelReconnect(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.reconnectAttempts = 0;
+    this.state.reconnectAttempt = null;
+  }
+
+  /**
+   * Queda transitória de canal ao vivo: backoff 1/2/4 s até 3 tentativas.
+   * Esgotadas, o canal para em `error` com motivo resumido derivado do ring
+   * buffer de logs (sem URL nem credenciais).
+   */
+  private scheduleReconnect(): void {
+    this.reconnectAttempts += 1;
+    if (this.reconnectAttempts > RECONNECT_MAX_ATTEMPTS) {
+      this.failWithReason(summarizeLogReason(this.logRing) ?? MEDIA_ERROR_MESSAGE);
+      return;
+    }
+    const delay =
+      this.reconnectBackoffMs[
+        Math.min(this.reconnectAttempts, this.reconnectBackoffMs.length) - 1
+      ] ?? 1000;
+    this.state.status = 'buffering';
+    this.state.errorMessage = null;
+    this.state.reconnectAttempt = this.reconnectAttempts;
+    this.emit();
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.attemptReconnect();
+    }, delay);
+  }
+
+  private async attemptReconnect(): Promise<void> {
+    if (this.currentUrl === '' || this.intentionalStop) return;
+    try {
+      // processo pode ter morrido junto com o stream: respawna se preciso
+      const proc =
+        this.running !== null ? this.running : await this.ensureProcess(this.currentHeaders, this.currentTitle);
+      await proc.client.send(['loadfile', this.currentUrl, 'replace']);
+    } catch {
+      // falha transitória: agenda a próxima tentativa (ou o erro final)
+      this.scheduleReconnect();
+    }
+  }
+
+  private failWithReason(reason: string): void {
+    this.state.status = 'error';
+    this.state.errorMessage = reason;
+    this.state.reconnectAttempt = null;
+    this.reconnectAttempts = 0;
+    this.emit();
+  }
+
   // -------------------------------------------------------------- histórico
 
   private recordHistory(): void {
     const itemId = this.state.currentItemId;
     if (itemId === null) return;
+    // posição de canal ao vivo não é retomada: não polui o histórico
+    if (this.currentCategory === 'live') return;
     this.store.recordWatch(itemId, new Date().toISOString(), Math.floor(this.state.positionSec));
   }
 
@@ -699,7 +942,9 @@ export class MpvPlayerEngine implements IPlayerEngine {
     const headers = sanitizeHttpHeaders(item?.headers ?? request.headers);
     const category = item?.category ?? request.category;
     this.requireBinary();
-    const start = request.startPositionSec;
+    // guarda defensiva: itens ao vivo não têm posição de retomada — o
+    // startPositionSec do histórico é ignorado para eles (t_abf1f2be)
+    const start = category === 'live' ? undefined : request.startPositionSec;
     if (start !== undefined && (!Number.isFinite(start) || start < 0)) {
       throw new Error('startPositionSec inválida');
     }
@@ -707,6 +952,12 @@ export class MpvPlayerEngine implements IPlayerEngine {
     if (this.state.currentItemId !== null && this.state.currentItemId !== request.itemId) {
       this.recordHistory();
     }
+    // contexto do item atual: base da reconexão ao vivo e do hwdec por título
+    this.currentCategory = category ?? 'movie';
+    this.currentUrl = url;
+    this.currentHeaders = headers;
+    this.currentTitle = request.title;
+    this.cancelReconnect();
     // estado 'loading' emitido ANTES do spawn+connect: a UI recebe feedback
     // imediato mesmo que o connect leve até 5 s (nitpick 7)
     this.state.currentItemId = request.itemId;
@@ -721,7 +972,7 @@ export class MpvPlayerEngine implements IPlayerEngine {
     this.mediaLoaded = false;
     this.intentionalStop = false;
     this.emit();
-    const proc = await this.ensureProcess(headers); // falha já emitida como 'error'
+    const proc = await this.ensureProcess(headers, request.title); // falha já emitida como 'error'
     // Forma de array: o build mpv bundled (0.42 dev) rejeita comandos
     // estruturados {name:...} com "invalid parameter" (descoberto no E2E M3).
     // Retomada (start > 0): options na forma posicional do loadfile —
@@ -791,6 +1042,7 @@ export class MpvPlayerEngine implements IPlayerEngine {
     // marca ANTES do send: se o pipe já morreu, o close não vira
     // 'erro inesperado' e o estado ainda reseta (nitpick 11)
     this.intentionalStop = true;
+    this.cancelReconnect();
     const proc = this.running;
     if (proc !== null) {
       await proc.client.send(['stop']).catch(() => undefined);
