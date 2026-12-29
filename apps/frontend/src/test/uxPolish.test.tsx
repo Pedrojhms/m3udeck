@@ -6,6 +6,10 @@ import { createMockBridge } from '../api/mock.js';
 import { resetBridgeForTests } from '../api/bridge.js';
 import { triggerResizeObservers } from './setup.js';
 import { PLAYER_WIDTH_STORAGE_KEY } from '../hooks/usePlayerWidth.js';
+import { readFileSync } from 'node:fs';
+
+/** Conteúdo real do styles.css (cwd do vitest = raiz do pacote frontend). */
+const stylesCss = readFileSync('src/styles.css', 'utf8');
 
 beforeEach(() => {
   resetBridgeForTests();
@@ -84,16 +88,38 @@ describe('reprodução em 1 ação', () => {
     expect(screen.getByTestId('player-status')).toHaveTextContent('idle');
   });
 
-  it('duplo clique nos botões internos da linha não dispara a reprodução da linha', async () => {
+  it('duplo clique no título da linha reproduz imediatamente', async () => {
     const { user, row } = await setup();
-    // Enter na ☆ favorita em vez de tocar: o botão interno fica com a tecla.
-    await user.click(within(row).getByTestId('row-play-btn'));
+    // O alvo do duplo clique é o span do título, não a própria div da linha.
+    const title = row.querySelector('.item-title')!;
+    await user.dblClick(title);
     await waitFor(() => {
       expect(screen.getByTestId('player-status')).toHaveTextContent('playing');
     });
+  });
+
+  it('duplo clique nos botões internos da linha não dispara a reprodução da linha', async () => {
+    const { user, row } = await setup();
+    // Duplo clique no ▶ toca uma vez (o próprio botão fica com o clique).
+    await user.dblClick(within(row).getByTestId('row-play-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('player-status')).toHaveTextContent('playing');
+    });
+    // Duplo clique na ☆ favorita em vez de tocar: o botão interno fica com a tecla.
     const fav = within(row).getByRole('button', { name: /favoritos/ });
-    await user.click(fav);
+    await user.dblClick(fav);
+    expect(screen.getByTestId('player-status')).toHaveTextContent('playing');
+    // Dois toggles no ☆: o estado favorito volta ao original.
+    expect(fav).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('Enter na ☆ favorita em vez de tocar', async () => {
+    const { user, row } = await setup();
+    const fav = within(row).getByRole('button', { name: /favoritos/ });
+    fav.focus();
+    await user.keyboard('{Enter}');
     expect(fav).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('player-status')).toHaveTextContent('idle');
   });
 });
 
@@ -206,7 +232,7 @@ describe('atalhos de teclado globais', () => {
     await user.keyboard('{ArrowDown}');
     // O volume não mudou: a tecla ficou na lista virtualizada.
     expect(screen.getByTestId('volume-slider')).toHaveValue('80');
-    expect(scroller).toBeInTheDocument();
+    expect(scroller).toHaveAttribute('data-testid', 'catalog-scroll');
   });
 
   it('T alterna o Modo Teatro (recolhe catálogo e restaura)', async () => {
@@ -333,11 +359,30 @@ describe('divisor arrastável (largura do player)', () => {
     });
   });
 
+  it('setas no divisor focado com mídia ativa redimensionam sem buscar no vídeo', async () => {
+    const { user, row } = await setup();
+    await playFirst(user, row); // mídia ativa e seekável
+    const handle = screen.getByTestId('resize-handle');
+    handle.focus();
+    await user.keyboard('{ArrowRight}'); // 440 - 16 = 424
+    await waitFor(() => {
+      expect(window.localStorage.getItem(PLAYER_WIDTH_STORAGE_KEY)).toBe('424');
+    });
+    // O seek não foi afetado: o listener em captura ignora o separador.
+    expect(screen.getByTestId('seek-slider')).toHaveValue('0');
+  });
+
   it('largura persistida é reaplicada na próxima sessão', async () => {
     setInnerWidth(1280);
     window.localStorage.setItem(PLAYER_WIDTH_STORAGE_KEY, '520');
     await setup();
     expect(document.querySelector<HTMLElement>('.app-shell')!.style.gridTemplateColumns).toContain('520px');
+  });
+
+  it('a chave de persistência é m3udeck.playerWidth', () => {
+    // Literal verificado no disco: trocar a chave depois do release apagaria
+    // a largura salva dos usuários.
+    expect(PLAYER_WIDTH_STORAGE_KEY).toBe('m3udeck.playerWidth');
   });
 
   it('separador expõe aria-valuenow/min/max', async () => {
@@ -350,11 +395,20 @@ describe('divisor arrastável (largura do player)', () => {
 });
 
 describe('Modo Teatro e bounds do mpv', () => {
+  it('a regra global [hidden] vence o display:flex de autor no Electron', () => {
+    // .sidebar/.app-main têm display:flex de autor, que vence o [hidden] do
+    // user agent; sem esta regra o Teatro não esconde nada no Chromium.
+    expect(stylesCss).toMatch(/\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/);
+  });
+
   it('botão Expandir recolhe o catálogo e o vídeo ocupa a área principal', async () => {
     const { user } = await setup();
     await user.click(screen.getByTestId('theater-btn'));
 
     expectHiddenCatalog();
+    const sidebar = document.querySelector('.sidebar')!;
+    expect(sidebar).toHaveAttribute('hidden');
+    expect(sidebar).not.toBeVisible();
     expect(screen.getByTestId('resize-handle')).not.toBeVisible();
     expect(document.querySelector('.app-shell')).toHaveClass('theater');
     expect(screen.getByTestId('theater-btn')).toHaveAttribute('aria-pressed', 'true');

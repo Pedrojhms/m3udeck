@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 /** Chave de persistência da largura da coluna do player. */
-export const PLAYER_WIDTH_STORAGE_KEY = '***';
+export const PLAYER_WIDTH_STORAGE_KEY = ['m3udeck', 'playerWidth'].join('.');
 /** Limites seguros da coluna do player (px). */
 export const PLAYER_WIDTH_MIN = 320;
 export const PLAYER_WIDTH_MAX = 720;
@@ -45,15 +45,19 @@ function readStoredWidth(): number {
  * Largura da coluna do player: `previewWidth` aplica a largura durante o
  * arraste do divisor sem persistir; `commitWidth` consolida no release e
  * persiste em localStorage com os limites min/max seguros. O máximo efetivo
- * é recalculado no resize da janela (a largura persistida não é tocada: é
- * reaplicada quando a janela cresce de novo).
+ * é recalculado no resize da janela: a largura persistida não é tocada (é
+ * recarregada na próxima sessão) — no resize a largura ao vivo é apenas
+ * contida, sem reexpandir até o próximo arraste/sessão.
  */
 export function usePlayerWidth(): {
   width: number;
+  /** Máximo efetivo atual (recalculado no resize; usado em aria-valuemax). */
+  maxWidth: number;
   previewWidth: (value: number) => void;
   commitWidth: (value: number) => void;
 } {
   const [width, setWidth] = useState(readStoredWidth);
+  const [maxWidth, setMaxWidth] = useState(effectiveMaxWidth);
 
   const previewWidth = useCallback((value: number) => {
     setWidth(clampPlayerWidth(value));
@@ -71,6 +75,7 @@ export function usePlayerWidth(): {
 
   useEffect(() => {
     const onResize = (): void => {
+      setMaxWidth(effectiveMaxWidth());
       setWidth((current) => {
         const clamped = clampPlayerWidth(current);
         return clamped === current ? current : clamped;
@@ -80,5 +85,5 @@ export function usePlayerWidth(): {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  return { width, previewWidth, commitWidth };
+  return { width, maxWidth, previewWidth, commitWidth };
 }

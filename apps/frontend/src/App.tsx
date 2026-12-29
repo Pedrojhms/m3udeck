@@ -9,7 +9,7 @@ import { Sidebar, type Section } from './components/Sidebar.js';
 import { UpdateBanner } from './components/UpdateBanner.js';
 import { usePlayerShortcuts } from './hooks/usePlayerShortcuts.js';
 import { usePlayerState } from './hooks/usePlayerState.js';
-import { usePlayerWidth, PLAYER_WIDTH_MIN, effectiveMaxWidth } from './hooks/usePlayerWidth.js';
+import { usePlayerWidth, PLAYER_WIDTH_MIN } from './hooks/usePlayerWidth.js';
 
 /** Sinal de reprodução em 1 ação: o PlayerPanel executa com tratamento de erro próprio. */
 interface PlaySignal {
@@ -30,7 +30,7 @@ export function App() {
   const [playSignal, setPlaySignal] = useState<PlaySignal | null>(null);
   const playNonceRef = useRef(0);
   const playerState = usePlayerState(bridge);
-  const { width, previewWidth, commitWidth } = usePlayerWidth();
+  const { width, maxWidth, previewWidth, commitWidth } = usePlayerWidth();
   const shellRef = useRef<HTMLDivElement | null>(null);
   // O PlayerPanel registra aqui o toggle de tela cheia para o atalho F.
   const fullscreenToggleRef = useRef<(() => void) | null>(null);
@@ -148,7 +148,7 @@ export function App() {
         aria-orientation="vertical"
         aria-label="Ajustar largura do player"
         aria-valuemin={PLAYER_WIDTH_MIN}
-        aria-valuemax={effectiveMaxWidth()}
+        aria-valuemax={maxWidth}
         aria-valuenow={width}
         tabIndex={theater ? -1 : 0}
         hidden={theater}

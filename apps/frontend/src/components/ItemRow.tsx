@@ -32,8 +32,9 @@ export function ItemRow({ item, selected, showSeriesMeta, onSelect, onPlay, onTo
       aria-pressed={selected}
       onClick={() => onSelect(item)}
       onDoubleClick={(event) => {
-        // Só a própria linha: duplo clique nos botões internos (▶/☆) pertence a eles.
-        if (event.target !== event.currentTarget) return;
+        // Duplo clique em qualquer parte da linha reproduz (título, logo,
+        // grupo); apenas os botões internos (▶/☆) ficam com o próprio clique.
+        if ((event.target as Element).closest('button')) return;
         onPlay(item);
       }}
       onKeyDown={(event) => {

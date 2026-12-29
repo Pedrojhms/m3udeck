@@ -18,6 +18,13 @@
   box-sizing: border-box;
 }
 
+/* O atributo hidden precisa vencer regras de autor (display:flex de
+   .sidebar/.app-main etc.): sem isso o Modo Teatro não esconde nada no
+   Chromium do Electron (o [hidden] do user agent tem especificidade menor). */
+[hidden] {
+  display: none !important;
+}
+
 html,
 body,
 #root {

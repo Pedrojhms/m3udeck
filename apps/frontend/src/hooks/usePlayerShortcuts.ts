@@ -42,6 +42,11 @@ export interface PlayerShortcutActions {
  * antes da linha do catálogo (role="button") e dos botões da linha, que sem
  * isso o tratariam como "selecionar" com stopPropagation — o fluxo teclado
  * Enter (reproduz) → Espaço (pausa) precisa funcionar com o foco na linha.
+ *
+ * Troca consciente: com mídia ativa o Espaço é sempre pausa/retoma e não
+ * ativa mais nenhum botão focado (nem na tela de Playlists, nem no botão
+ * Teatro) — é o preço do atalho global; sem mídia ativa o Espaço volta a
+ * funcionar como ativação normal de botões/linhas.
  */
 export function usePlayerShortcuts(
   bridge: IptvBridgeApi,
@@ -55,6 +60,17 @@ export function usePlayerShortcuts(
       if (isEditableTarget(event.target)) return;
 
       const key = event.key;
+
+      // O divisor focado (role="separator") trata as próprias setas no handler
+      // React; este listener roda em fase de captura (antes dele), então as
+      // setas do separador são ignoradas aqui para não buscar ±10s no vídeo.
+      if (
+        (key === 'ArrowLeft' || key === 'ArrowRight') &&
+        event.target instanceof HTMLElement &&
+        event.target.closest('[role="separator"]') != null
+      ) {
+        return;
+      }
 
       // Modo Teatro não exige mídia ativa: dá para preparar a área antes de dar play.
       if (key === 't' || key === 'T') {
