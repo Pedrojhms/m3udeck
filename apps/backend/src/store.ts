@@ -52,7 +52,7 @@ export interface PlayerSettings {
 export interface CatalogQueryFilter {
   category?: MediaCategory;
   sourceId?: string;
-  /** Comparação case-insensitive; o rótulo '(Sem grupo)' casa group_title vazio. */
+  /** Igualdade exata + fallback case-insensitive (ASCII); o rótulo '(Sem grupo)' casa group_title vazio. */
   groupTitle?: string;
   search?: string;
   /** Fontes desabilitadas (enabled: false) — excluídas de query e listGroups. */
@@ -573,9 +573,17 @@ export class Store {
       params.push(filter.sourceId);
     }
     if (filter.groupTitle !== undefined) {
-      const group = filter.groupTitle.toLowerCase();
-      conditions.push("(lower(i.group_title) = ? OR (? = '(sem grupo)' AND i.group_title = ''))");
-      params.push(group, group);
+      // Igualdade exata cobre nomes não-ASCII (o lower() do SQLite é ASCII-only
+      // e não dobra 'Ç'/'Ã'/'Ê'… do valor gravado); o fallback lower() nos dois
+      // lados mantém a comparação case-insensitive para nomes ASCII.
+      conditions.push(
+        "(i.group_title = ? OR lower(i.group_title) = ? OR (? = '(sem grupo)' AND i.group_title = ''))",
+      );
+      params.push(
+        filter.groupTitle,
+        filter.groupTitle.toLowerCase(),
+        filter.groupTitle.toLowerCase(),
+      );
     }
     if (filter.search !== undefined && filter.search.trim().length > 0) {
       const needle = `%${escapeLike(filter.search.trim().toLowerCase())}%`;
