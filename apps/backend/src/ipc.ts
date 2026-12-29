@@ -12,11 +12,17 @@ import type {
 import { CatalogService } from './catalog.js';
 import type { IPlayerEngine } from './player-engine.js';
 import { PlaylistService } from './playlists.js';
+import type { UpdateService } from './update.js';
 
 export interface IpcDependencies {
   playlists: PlaylistService;
   catalog: CatalogService;
   player: IPlayerEngine;
+  /**
+   * Serviço de atualização (Marco 4). Opcional: o wiring de `main.ts` é do
+   * card T-PKG; sem ele os canais `iptv:update:*` ficam não registrados.
+   */
+  update?: UpdateService;
 }
 
 // ---------------------------------------------------------------- validação
@@ -145,4 +151,22 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     player.setViewport(assertViewportBounds(bounds)),
   );
   ipcMain.handle(IPC_CHANNELS.PLAYER_GET_STATE, () => player.getState());
+
+  // Update (Marco 4): canais registrados apenas quando o serviço é injetado
+  // (o wiring de main.ts é do card T-PKG). O estado é publicado para a janela
+  // focada — mesmo destino do progresso de sync; sem janela focada o evento é
+  // descartado e o resultado final chega via resolve do invoke.
+  const update = deps.update;
+  if (update !== undefined) {
+    update.setEmitter((event) => {
+      BrowserWindow.getFocusedWindow()?.webContents.send(
+        IPC_CHANNELS.UPDATE_STATE_CHANGED,
+        event,
+      );
+    });
+    ipcMain.handle(IPC_CHANNELS.UPDATE_CHECK, () => update.check());
+    ipcMain.handle(IPC_CHANNELS.UPDATE_GET_STATE, () => update.getState());
+    ipcMain.handle(IPC_CHANNELS.UPDATE_INSTALL, () => update.install());
+    ipcMain.handle(IPC_CHANNELS.UPDATE_OPEN_RELEASE, () => update.openReleasePage());
+  }
 }

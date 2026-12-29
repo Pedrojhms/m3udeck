@@ -1,0 +1,392 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { UpdateCheckResult, UpdateStateChangedEvent } from '@m3udeck/contracts';
+import type { CatalogService } from './catalog.js';
+import { registerIpcHandlers } from './ipc.js';
+import type { PlaylistService } from './playlists.js';
+import {
+  compareVersions,
+  detectUpdateMode,
+  isAllowedReleaseUrl,
+  UpdateService,
+  type UpdateDownloader,
+} from './update.js';
+
+/**
+ * Testes do UpdateService (Marco 4): parsing da release, detecção de modo,
+ * máquina de estados e allowlist do open-release. Fetch, updater e navegador
+ * são injectados — nenhum teste toca a rede nem o Electron real.
+ */
+
+// electron mockado para o wiring de ipc.ts (handlers + janela focada).
+const mock = vi.hoisted(() => {
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const sent: Array<{ channel: string; payload: unknown }> = [];
+  const focused = { webContents: { send: (channel: string, payload: unknown): void => { sent.push({ channel, payload }); } } };
+  return {
+    handlers,
+    sent,
+    focused,
+  };
+});
+
+vi.mock('electron', () => ({
+  ipcMain: {
+    handle: (channel: string, handler: (...args: unknown[]) => unknown): void => {
+      mock.handlers.set(channel, handler);
+    },
+  },
+  BrowserWindow: {
+    getFocusedWindow: () => mock.focused,
+  },
+}));
+
+const FIXED_NOW = '2026-12-29T12:00:00.000Z';
+const now = (): string => FIXED_NOW;
+
+function makeFetch(body: unknown, options: { ok?: boolean; status?: number; error?: Error } = {}) {
+  const calls: Array<{ url: string; accept: unknown }> = [];
+  const impl = (async (url: string, init?: RequestInit) => {
+    calls.push({ url, accept: (init?.headers as Record<string, unknown> | undefined)?.['Accept'] });
+    if (options.error !== undefined) throw options.error;
+    return {
+      ok: options.ok ?? true,
+      status: options.status ?? 200,
+      json: async () => body,
+    } as Response;
+  }) as typeof fetch;
+  return { impl, calls };
+}
+
+function releaseFixture(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    tag_name: 'v0.2.0',
+    body: 'Notas da release 0.2.0',
+    html_url: 'https://github.com/Pedrojhms/m3udeck/releases/tag/v0.2.0',
+    assets: [
+      { name: 'M3UDeck-Setup-0.2.0.exe' },
+      { name: 'M3UDeck-Portable-0.2.0.exe' },
+      { name: 'M3UDeck-Setup-0.2.0.exe.blockmap' },
+    ],
+    ...overrides,
+  };
+}
+
+function makeDownloader() {
+  const listeners = new Map<string, Array<(payload: never) => void>>();
+  const calls: string[] = [];
+  const downloader: UpdateDownloader = {
+    autoDownload: true,
+    downloadUpdate: async (): Promise<void> => {
+      calls.push('downloadUpdate');
+      for (const listener of listeners.get('progress') ?? []) {
+        listener({ percent: 25 } as never);
+      }
+      for (const listener of listeners.get('progress') ?? []) {
+        listener({ percent: 100 } as never);
+      }
+    },
+    quitAndInstall: (): void => {
+      calls.push('quitAndInstall');
+    },
+    on: (event: string, listener: (payload: never) => void): void => {
+      const list = listeners.get(event) ?? [];
+      list.push(listener);
+      listeners.set(event, list);
+    },
+  };
+  return { downloader, calls };
+}
+
+function makeService(overrides: Partial<ConstructorParameters<typeof UpdateService>[0]> = {}) {
+  const events: UpdateStateChangedEvent[] = [];
+  const service = new UpdateService({
+    appVersion: '0.1.0',
+    now,
+    emit: (event) => events.push(event),
+    ...overrides,
+  });
+  return { service, events };
+}
+
+describe('detectUpdateMode', () => {
+  const original = process.env['PORTABLE_EXECUTABLE_FILE'];
+
+  afterEach(() => {
+    if (original === undefined) delete process.env['PORTABLE_EXECUTABLE_FILE'];
+    else process.env['PORTABLE_EXECUTABLE_FILE'] = original;
+  });
+
+  it("'portable' quando PORTABLE_EXECUTABLE_FILE está definido; senão 'nsis'", () => {
+    delete process.env['PORTABLE_EXECUTABLE_FILE'];
+    expect(detectUpdateMode()).toBe('nsis');
+    process.env['PORTABLE_EXECUTABLE_FILE'] = 'C:\\Apps\\M3UDeck\\M3UDeck.exe';
+    expect(detectUpdateMode()).toBe('portable');
+  });
+});
+
+describe('compareVersions / isAllowedReleaseUrl', () => {
+  it('compara versões numéricas e ignora pré-release', () => {
+    expect(compareVersions('0.2.0', '0.1.0')).toBe(1);
+    expect(compareVersions('0.1.0', '0.2.0')).toBe(-1);
+    expect(compareVersions('1.0', '1.0.0')).toBe(0);
+    expect(compareVersions('2.0.0-beta', '2.0.0')).toBe(0);
+  });
+
+  it('allowlist aceita apenas a página de releases do repo em github.com', () => {
+    expect(isAllowedReleaseUrl('https://github.com/Pedrojhms/m3udeck/releases/tag/v0.2.0')).toBe(true);
+    expect(isAllowedReleaseUrl('https://github.com/Pedrojhms/m3udeck/releases')).toBe(true);
+    expect(isAllowedReleaseUrl('https://evil.com/github.com/Pedrojhms/m3udeck/releases')).toBe(false);
+    expect(isAllowedReleaseUrl('http://github.com/Pedrojhms/m3udeck/releases')).toBe(false);
+  });
+});
+
+describe('UpdateService.check — parsing da release', () => {
+  it('NSIS: remove o prefixo v, extrai notas e prefer o asset Setup do formato', async () => {
+    const { impl, calls } = makeFetch(releaseFixture());
+    const { service, events } = makeService({ mode: 'nsis', fetchImpl: impl });
+    const result = await service.check();
+
+    expect(calls).toEqual([
+      {
+        url: 'https://api.github.com/repos/Pedrojhms/m3udeck/releases/latest',
+        accept: 'application/vnd.github+json',
+      },
+    ]);
+    expect(result).toEqual({
+      mode: 'nsis',
+      status: 'available',
+      currentVersion: '0.1.0',
+      latestVersion: '0.2.0',
+      updateAvailable: true,
+      releaseUrl: 'https://github.com/Pedrojhms/m3udeck/releases/tag/v0.2.0',
+      releaseNotes: 'Notas da release 0.2.0',
+      assetName: 'M3UDeck-Setup-0.2.0.exe',
+      checkedAt: FIXED_NOW,
+      error: null,
+    });
+    // máquina de eventos: checking (sem snapshot) → available (snapshot cheio)
+    expect(events).toEqual([
+      { status: 'checking', progressPercent: null, result: null },
+      { status: 'available', progressPercent: null, result },
+    ]);
+    expect(service.getState()).toEqual(result);
+  });
+
+  it('Portable: prefere o asset Portable do formato', async () => {
+    const { impl } = makeFetch(releaseFixture());
+    const { service } = makeService({ mode: 'portable', fetchImpl: impl });
+    const result = await service.check();
+    expect(result.mode).toBe('portable');
+    expect(result.assetName).toBe('M3UDeck-Portable-0.2.0.exe');
+  });
+
+  it('versão igual à atual → not-available; release sem asset do formato → assetName null', async () => {
+    const { impl } = makeFetch(
+      releaseFixture({ tag_name: 'v0.1.0', assets: [{ name: 'other.exe' }] }),
+    );
+    const { service } = makeService({ mode: 'nsis', fetchImpl: impl });
+    const result = await service.check();
+    expect(result.status).toBe('not-available');
+    expect(result.updateAvailable).toBe(false);
+    expect(result.latestVersion).toBe('0.1.0');
+    expect(result.assetName).toBeNull();
+  });
+
+  it('fallback de asset por prefixo quando não há match exato', async () => {
+    const { impl } = makeFetch(releaseFixture({ assets: [{ name: 'M3UDeck-Setup-0.3.0.exe' }] }));
+    const { service } = makeService({ mode: 'nsis', fetchImpl: impl });
+    const result = await service.check();
+    expect(result.assetName).toBe('M3UDeck-Setup-0.3.0.exe');
+  });
+
+  it('erro de rede → status error com mensagem e checkedAt preenchido', async () => {
+    const { impl } = makeFetch(null, { error: new Error('rede caiu') });
+    const { service, events } = makeService({ mode: 'nsis', fetchImpl: impl });
+    const result = await service.check();
+    expect(result.status).toBe('error');
+    expect(result.error).toBe('rede caiu');
+    expect(result.checkedAt).toBe(FIXED_NOW);
+    expect(events[events.length - 1]).toEqual({
+      status: 'error',
+      progressPercent: null,
+      result,
+    });
+  });
+
+  it('HTTP não-ok → status error com o código da API', async () => {
+    const { impl } = makeFetch(null, { ok: false, status: 403 });
+    const { service } = makeService({ mode: 'nsis', fetchImpl: impl });
+    const result = await service.check();
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('403');
+  });
+
+  it('tag ausente/vazia → status error', async () => {
+    const { impl } = makeFetch(releaseFixture({ tag_name: '  v  ' }));
+    const { service } = makeService({ mode: 'nsis', fetchImpl: impl });
+    const result = await service.check();
+    expect(result.status).toBe('error');
+    expect(result.error).toMatch(/tag_name/);
+  });
+});
+
+describe('UpdateService.install — máquina de estados NSIS', () => {
+  it('available → downloading (com progresso) → downloaded → quitAndInstall', async () => {
+    const { impl } = makeFetch(releaseFixture());
+    const { downloader, calls } = makeDownloader();
+    const { service, events } = makeService({ mode: 'nsis', fetchImpl: impl, downloader });
+    await service.check();
+    await service.install();
+
+    expect(downloader.autoDownload).toBe(false);
+    expect(calls).toEqual(['downloadUpdate', 'quitAndInstall']);
+    const downloading = events.filter((event) => event.status === 'downloading');
+    expect(downloading.map((event) => event.progressPercent)).toEqual([0, 25, 100]);
+    expect(downloading.every((event) => event.result === null)).toBe(true);
+    const last = events[events.length - 1]!;
+    expect(last.status).toBe('downloaded');
+    expect(last.result?.status).toBe('downloaded');
+    expect(service.getState().status).toBe('downloaded');
+  });
+
+  it('install repetido após downloaded chama quitAndInstall sem baixar de novo', async () => {
+    const { impl } = makeFetch(releaseFixture());
+    const { downloader, calls } = makeDownloader();
+    const { service } = makeService({ mode: 'nsis', fetchImpl: impl, downloader });
+    await service.check();
+    await service.install();
+    await service.install();
+    expect(calls).toEqual(['downloadUpdate', 'quitAndInstall', 'quitAndInstall']);
+  });
+
+  it('erro de download → status error e install rejeita', async () => {
+    const { impl } = makeFetch(releaseFixture());
+    const { downloader } = makeDownloader();
+    downloader.downloadUpdate = async (): Promise<void> => {
+      throw new Error('checksum inválido');
+    };
+    const { service, events } = makeService({ mode: 'nsis', fetchImpl: impl, downloader });
+    await service.check();
+    await expect(service.install()).rejects.toThrow('checksum inválido');
+    expect(events[events.length - 1]!.status).toBe('error');
+    expect(service.getState().error).toBe('checksum inválido');
+  });
+
+  it('install sem atualização disponível rejeita', async () => {
+    const { service } = makeService({ mode: 'nsis' });
+    await expect(service.install()).rejects.toThrow(/nenhuma atualização/);
+  });
+
+  it('Portable: install é no-op (não toca o updater)', async () => {
+    const { downloader, calls } = makeDownloader();
+    const { service } = makeService({ mode: 'portable', downloader });
+    await service.install();
+    expect(calls).toEqual([]);
+    expect(service.getState().status).toBe('idle');
+  });
+});
+
+describe('UpdateService.openReleasePage — allowlist GitHub', () => {
+  it('abre a URL da release no navegador quando dentro da allowlist', async () => {
+    const { impl } = makeFetch(releaseFixture());
+    const opened: string[] = [];
+    const { service } = makeService({
+      mode: 'portable',
+      fetchImpl: impl,
+      openExternal: (url) => {
+        opened.push(url);
+      },
+    });
+    await service.check();
+    await service.openReleasePage();
+    expect(opened).toEqual(['https://github.com/Pedrojhms/m3udeck/releases/tag/v0.2.0']);
+  });
+
+  it('URL fora da allowlist é rejeitada e não abre nada', async () => {
+    const { impl } = makeFetch(releaseFixture({ html_url: 'https://evil.com/phish' }));
+    const opened: string[] = [];
+    const { service } = makeService({
+      mode: 'portable',
+      fetchImpl: impl,
+      openExternal: (url) => {
+        opened.push(url);
+      },
+    });
+    await service.check();
+    await expect(service.openReleasePage()).rejects.toThrow(/allowlist/);
+    expect(opened).toEqual([]);
+  });
+
+  it('sem checagem prévia (releaseUrl null) rejeita pedindo o check', async () => {
+    const { service } = makeService({ mode: 'portable' });
+    await expect(service.openReleasePage()).rejects.toThrow(/check\(\)/);
+  });
+});
+
+describe('wiring IPC — canais iptv:update:*', () => {
+  it('registra os 4 canais, publica estado na janela focada e instala via updater', async () => {
+    const { impl } = makeFetch(releaseFixture());
+    const { downloader, calls } = makeDownloader();
+    const { service } = makeService({ mode: 'nsis', fetchImpl: impl, downloader });
+    registerIpcHandlers({
+      playlists: null as unknown as PlaylistService,
+      catalog: null as unknown as CatalogService,
+      player: null as unknown as never,
+      update: service,
+    });
+
+    const check = mock.handlers.get('iptv:update:check');
+    const getState = mock.handlers.get('iptv:update:get-state');
+    const install = mock.handlers.get('iptv:update:install');
+    const openRelease = mock.handlers.get('iptv:update:open-release');
+    expect(check).toBeDefined();
+    expect(getState).toBeDefined();
+    expect(install).toBeDefined();
+    expect(openRelease).toBeDefined();
+
+    const result = (await check!({})) as UpdateCheckResult;
+    expect(result.status).toBe('available');
+    expect(((await getState!({})) as UpdateCheckResult)).toEqual(result);
+
+    // eventos publicados para a janela focada no canal do contrato
+    mock.sent.length = 0;
+    await install!({});
+    expect(calls).toEqual(['downloadUpdate', 'quitAndInstall']);
+    const statuses = mock.sent.map((entry) => {
+      expect(entry.channel).toBe('iptv:update:state-changed');
+      return (entry.payload as UpdateStateChangedEvent).status;
+    });
+    expect(statuses).toEqual(['downloading', 'downloading', 'downloading', 'downloaded']);
+
+    // openReleasePage usa o openExternal injectado; recria service dedicado
+    // para o canal (o registro anterior é sobrescrito pelo segundo register):
+    const opened: string[] = [];
+    const { service: service2 } = makeService({
+      mode: 'portable',
+      fetchImpl: makeFetch(releaseFixture()).impl,
+      openExternal: (url) => {
+        opened.push(url);
+      },
+    });
+    registerIpcHandlers({
+      playlists: null as unknown as PlaylistService,
+      catalog: null as unknown as CatalogService,
+      player: null as unknown as never,
+      update: service2,
+    });
+    await mock.handlers.get('iptv:update:check')!({});
+    await mock.handlers.get('iptv:update:open-release')!({});
+    expect(opened).toEqual(['https://github.com/Pedrojhms/m3udeck/releases/tag/v0.2.0']);
+  });
+
+  it('sem update injetado os canais ficam não registrados', () => {
+    mock.handlers.clear(); // mapa compartilhado: começa limpo
+    registerIpcHandlers({
+      playlists: null as unknown as PlaylistService,
+      catalog: null as unknown as CatalogService,
+      player: null as unknown as never,
+    });
+    expect(mock.handlers.has('iptv:update:check')).toBe(false);
+    expect(mock.handlers.has('iptv:update:install')).toBe(false);
+  });
+});
