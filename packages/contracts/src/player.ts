@@ -80,6 +80,18 @@ export interface PlayerState {
    * UI é responsabilidade do frontend (cartão companheiro).
    */
   reconnectAttempt?: number | null;
+  /**
+   * Percentual de bufferização reportado pelo mpv (`cache-buffering-state`,
+   * 0–100) durante pré-buffer/re-buffer; `null`/ausente quando o motor não
+   * reporta. Opcional/retrocompatível (Marco 5, Ponto B).
+   */
+  bufferingPercent?: number | null;
+  /**
+   * Segundos de mídia já pré-carregados à frente da posição atual
+   * (`demuxer-cache-duration`); `null`/ausente quando desconhecido. Usado para
+   * a faixa de trecho pré-carregado na barra de seek (Marco 5, Ponto B).
+   */
+  bufferedAheadSec?: number | null;
 }
 
 /**
