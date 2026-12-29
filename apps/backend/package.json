@@ -1,6 +1,6 @@
 {
   "name": "@m3udeck/backend",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Processo Electron Main + Preload, parser M3U/M3U8, sync/persistência e consultas de catálogo",
   "type": "module",

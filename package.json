@@ -1,6 +1,6 @@
 {
   "name": "iptv-windows-player",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Aplicativo desktop Windows (Electron + React + mpv) para leitura e reprodução de playlists M3U/M3U8",
   "workspaces": [

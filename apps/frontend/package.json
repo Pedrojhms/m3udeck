@@ -1,6 +1,6 @@
 {
   "name": "@m3udeck/frontend",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "Renderer React + Vite do M3UDeck (catálogo virtualizado, playlists e casca do player)",
