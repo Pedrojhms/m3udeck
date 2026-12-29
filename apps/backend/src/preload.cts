@@ -1,7 +1,7 @@
 // Preload (sandboxed): compilado para CommonJS (.cjs) pelo tsconfig NodeNext.
 // Constants espelham `@iptv/contracts` (src/ipc.ts); a equivalência é verificada
 // pelo teste `ipc-constants.test.ts` para evitar divergência Main↔Preload.
-import type { IptvBridgeApi, PlayerState, PlaylistSyncProgress } from '@iptv/contracts';
+import type { IptvBridgeApi, PlayerState, PlaylistSyncProgress, UpdateStateChangedEvent } from '@iptv/contracts';
 import { contextBridge, ipcRenderer } from 'electron';
 
 const IPTV_API_GLOBAL_KEY = 'iptvApi';
@@ -29,8 +29,13 @@ const IPC_CHANNELS = {
   PLAYER_SELECT_TRACK: 'iptv:player:select-track',
   PLAYER_SET_VIEWPORT: 'iptv:player:set-viewport',
   PLAYER_GET_STATE: 'iptv:player:get-state',
+  UPDATE_CHECK: 'iptv:update:check',
+  UPDATE_GET_STATE: 'iptv:update:get-state',
+  UPDATE_INSTALL: 'iptv:update:install',
+  UPDATE_OPEN_RELEASE: 'iptv:update:open-release',
   PLAYER_STATE_CHANGED: 'iptv:player:state-changed',
   PLAYLIST_SYNC_PROGRESS: 'iptv:playlist:sync-progress',
+  UPDATE_STATE_CHANGED: 'iptv:update:state-changed',
 } as const;
 
 const api: IptvBridgeApi = {
@@ -85,6 +90,21 @@ const api: IptvBridgeApi = {
       ipcRenderer.on(IPC_CHANNELS.PLAYER_STATE_CHANGED, wrapped);
       return () => {
         ipcRenderer.removeListener(IPC_CHANNELS.PLAYER_STATE_CHANGED, wrapped);
+      };
+    },
+  },
+  update: {
+    check: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_CHECK),
+    getState: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_GET_STATE),
+    install: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_INSTALL),
+    openReleasePage: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_OPEN_RELEASE),
+    onStateChanged: (listener) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, state: UpdateStateChangedEvent): void => {
+        listener(state);
+      };
+      ipcRenderer.on(IPC_CHANNELS.UPDATE_STATE_CHANGED, wrapped);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.UPDATE_STATE_CHANGED, wrapped);
       };
     },
   },

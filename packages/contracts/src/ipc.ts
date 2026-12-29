@@ -15,6 +15,7 @@ import type {
   PlayerViewportBounds,
   PlayMediaRequest,
 } from './player.js';
+import type { UpdateCheckResult, UpdateStateChangedEvent } from './update.js';
 
 export const IPTV_API_GLOBAL_KEY = 'iptvApi' as const;
 
@@ -45,9 +46,16 @@ export const IPC_CHANNELS = {
   PLAYER_SET_VIEWPORT: 'iptv:player:set-viewport',
   PLAYER_GET_STATE: 'iptv:player:get-state',
 
+  // Update (GitHub Releases)
+  UPDATE_CHECK: 'iptv:update:check',
+  UPDATE_GET_STATE: 'iptv:update:get-state',
+  UPDATE_INSTALL: 'iptv:update:install',
+  UPDATE_OPEN_RELEASE: 'iptv:update:open-release',
+
   // Events (Main -> Renderer)
   PLAYER_STATE_CHANGED: 'iptv:player:state-changed',
   PLAYLIST_SYNC_PROGRESS: 'iptv:playlist:sync-progress',
+  UPDATE_STATE_CHANGED: 'iptv:update:state-changed',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
@@ -127,5 +135,22 @@ export interface IptvBridgeApi {
      * imediatamente.
      */
     onStateChanged(listener: (state: PlayerState) => void): () => void;
+  };
+  update: {
+    /** Checa novas versões na GitHub Release. */
+    check(): Promise<UpdateCheckResult>;
+    getState(): Promise<UpdateCheckResult>;
+    /**
+     * Somente NSIS: baixa a atualização (se necessário) e instala ao
+     * reiniciar (`quitAndInstall`). No-op no Portable (use `openReleasePage`).
+     */
+    install(): Promise<void>;
+    /** Abre a Release mais recente no navegador padrão (allowlist GitHub). */
+    openReleasePage(): Promise<void>;
+    /**
+     * Inscreve-se para receber mudanças do estado de atualização; retorna a
+     * função de remoção da inscrição.
+     */
+    onStateChanged(listener: (event: UpdateStateChangedEvent) => void): () => void;
   };
 }

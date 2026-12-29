@@ -12,6 +12,8 @@ import type {
   PlaylistSource,
   SeekMode,
   SyncPlaylistResult,
+  UpdateCheckResult,
+  UpdateStateChangedEvent,
   UpdatePlaylistSourceInput,
 } from '@iptv/contracts';
 import {
@@ -29,6 +31,22 @@ const DEFAULT_ITEM_COUNT = 320;
 const PAGE_LIMIT_CLAMP = 500;
 /** Tamanho simulado do download remoto do mock (fase 'download' do progresso). */
 const MOCK_DOWNLOAD_TOTAL_BYTES = 24_000_000;
+
+/** Resultado de checagem de atualização devolvido pelo stub do mock (M4). */
+function mockUpdateResult(): UpdateCheckResult {
+  return {
+    mode: 'nsis',
+    status: 'not-available',
+    currentVersion: '0.1.0',
+    latestVersion: '0.1.0',
+    updateAvailable: false,
+    releaseUrl: null,
+    releaseNotes: null,
+    assetName: null,
+    checkedAt: new Date().toISOString(),
+    error: null,
+  };
+}
 
 function clampLimit(limit: number | undefined): number {
   if (limit == null || !Number.isFinite(limit) || limit <= 0) return 100;
@@ -447,6 +465,25 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApiWithPr
       onStateChanged(listener: (state: PlayerState) => void): () => void {
         listeners.add(listener);
         return () => listeners.delete(listener);
+      },
+    },
+    update: {
+      // Stub mínimo (contrato M4): o mock não simula o electron-updater; a
+      // implementação real chega com o serviço de update (T-REL).
+      async check(): Promise<UpdateCheckResult> {
+        return mockUpdateResult();
+      },
+      async getState(): Promise<UpdateCheckResult> {
+        return mockUpdateResult();
+      },
+      async install(): Promise<void> {
+        // No-op no mock.
+      },
+      async openReleasePage(): Promise<void> {
+        // No-op no mock.
+      },
+      onStateChanged(_listener: (event: UpdateStateChangedEvent) => void): () => void {
+        return () => undefined;
       },
     },
   };
