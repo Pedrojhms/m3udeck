@@ -105,10 +105,22 @@ async function main() {
     env: { ...process.env, VITE_DEV_SERVER_URL: url },
   });
 
+  // nitpick 2: spawn falho do Electron não pode derrubar o orquestrador sem
+  // sinalizar nem deixar o Vite órfão.
+  electron.on('error', (err) => {
+    console.error(`[dev] electron falhou ao subir: ${err.message}`);
+    if (vite.exitCode === null) vite.kill();
+    process.exitCode = 1;
+  });
+
   let closing = false;
   const shutdown = (code) => {
     if (closing) return;
     closing = true;
+    // nitpick 1: no Windows child.kill() é TerminateProcess e pula o
+    // before-quit do Electron — o dispose do mpv é melhor esforço aqui; o
+    // caminho limpo (Ctrl+C → SIGINT → electron.kill após before-quit) é o
+    // esperado, este é a contingência.
     if (electron.exitCode === null) electron.kill();
     if (vite.exitCode === null) vite.kill();
     process.exitCode = code;

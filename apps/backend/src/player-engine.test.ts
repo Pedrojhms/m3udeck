@@ -71,7 +71,9 @@ class FakeMpvServer {
     const parsed = JSON.parse(line) as { command: unknown[]; request_id: number };
     this.commands.push(parsed.command);
     const name = this.commandName(parsed.command);
-    if (this.failCommands.has(name)) {
+    // falha por nome ou por nome + contagem de argumentos (ex.: 'loadfile:5'
+    // falha apenas a forma com options — B1 R1)
+    if (this.failCommands.has(name) || this.failCommands.has(`${name}:${parsed.command.length}`)) {
       socket.write(`${JSON.stringify({ request_id: parsed.request_id, error: 'Falha no comando' })}\n`);
       return;
     }
@@ -389,13 +391,16 @@ describe('MpvPlayerEngine', () => {
     // pipeNamePrefix do harness garante unicidade por teste (.hermes.md §4):
     expect(pipeArg).toContain(String(process.pid));
     // loadfile na forma de array (o build mpv 0.42 dev rejeita {name:...});
-    // startPositionSec vira seek absoluto após o loadfile (options são rejeitadas):
+    // startPositionSec vai nas options posicionais do loadfile (B1 R1: seek
+    // antes do file-loaded era rejeitado em silêncio pelo mpv):
     expect(lastServer(harness).commands).toContainEqual([
       'loadfile',
       'https://stream.example/a.ts',
       'replace',
+      '-1',
+      'start=30',
     ]);
-    expect(lastServer(harness).commands).toContainEqual(['seek', 30, 'absolute']);
+    expect(lastServer(harness).commands.some((command) => commandName(command) === 'seek')).toBe(false);
     expect(harness.viewport.ensured).toBe(1);
   });
 
@@ -635,6 +640,38 @@ describe('MpvPlayerEngine', () => {
     // R2-B3: o estado não fica preso em loading — falha assíncrona vira error
     expect(harness.engine.getState().status).toBe('error');
     expect(harness.engine.getState().errorMessage).toContain('Erro ao reproduzir a mídia');
+  });
+
+  it('loadfile com options rejeitado cai para loadfile simples + seek diferido no file-loaded (B1 R1 fallback)', async () => {
+    // atrasa o connect para dar tempo de marcar a forma com options como falha
+    const harness = await makeHarness({
+      connectPipe: (pipeName) => {
+        const client = new MpvIpcClient(pipeName);
+        const originalConnect = client.connect.bind(client);
+        client.connect = () =>
+          new Promise<void>((resolve) => {
+            setTimeout(() => {
+              void originalConnect().then(resolve);
+            }, 30);
+          });
+        return client;
+      },
+    });
+    const playPromise = harness.engine
+      .play({ itemId: 'a', title: 'A', streamUrl: 'https://a.b/a.ts', startPositionSec: 30 })
+      .catch((error: unknown) => error);
+    await waitFor(() => harness.servers.length === 1);
+    // só a forma de 5 elementos (com options) falha; a simples passa
+    lastServer(harness).failCommands.add('loadfile:5');
+    const error = await playPromise;
+    expect(error).toBeUndefined();
+    const server = lastServer(harness);
+    expect(server.commands).toContainEqual(['loadfile', 'https://a.b/a.ts', 'replace']);
+    // o seek ainda não foi enviado: só depois do file-loaded
+    expect(server.commands.some((command) => commandName(command) === 'seek')).toBe(false);
+    server.pushEvent({ event: 'file-loaded' });
+    await waitFor(() => server.commands.some((command) => commandName(command) === 'seek'));
+    expect(server.commands).toContainEqual(['seek', 30, 'absolute']);
   });
 
   it('dispose durante spawn não deixa processo órfão', async () => {

@@ -175,6 +175,12 @@ export class MpvPlayerEngine implements IPlayerEngine {
   private mediaLoaded = false;
   private intentionalStop = false;
   private lastEmittedPositionFloor = 0;
+  /**
+   * Posição de retomada aguardando o evento `file-loaded` para um seek
+   * diferido: usado quando o build de mpv rejeita as options do loadfile
+   * posicional (fallback do B1 da revisão M3 rodada 1).
+   */
+  private pendingStartPositionSec: number | null = null;
   private pipeSeq = 0;
   private revision = 0;
   /** Serializa ensureProcess/killProcess para evitar processos órfãos em chamadas concorrentes. */
@@ -373,6 +379,7 @@ export class MpvPlayerEngine implements IPlayerEngine {
   private resetMediaState(): void {
     this.mediaLoaded = false;
     this.intentionalStop = true;
+    this.pendingStartPositionSec = null;
     this.state.currentItemId = null;
     this.state.currentTitle = null;
     this.state.positionSec = 0;
@@ -479,8 +486,9 @@ export class MpvPlayerEngine implements IPlayerEngine {
 
   private async registerObservers(client: IpcClient): Promise<void> {
     for (const [index, name] of OBSERVED_PROPERTIES.entries()) {
-      // Forma de array: o build mpv bundled (0.42 dev) rejeita comandos
-      // estruturados {name:...} com "invalid parameter" (descoberto no E2E M3).
+      // Forma de array é a única aceita pelo protocolo JSON IPC do mpv em
+      // qualquer versão; a forma estruturada {name:...} é rejeitada com
+      // "invalid parameter" pelo build bundled 0.42 dev (E2E M3).
       await client.send(['observe_property', index + 1, name]);
     }
   }
@@ -598,6 +606,13 @@ export class MpvPlayerEngine implements IPlayerEngine {
       this.state.status = 'playing';
       this.state.errorMessage = null;
       this.emit();
+      // retomada diferida: seek só depois que o mpv inicializou o arquivo
+      // (fallback quando as options do loadfile foram rejeitadas — B1 R1)
+      if (this.pendingStartPositionSec !== null) {
+        const pending = this.pendingStartPositionSec;
+        this.pendingStartPositionSec = null;
+        void running.client.send(['seek', pending, 'absolute']).catch(() => undefined);
+      }
       void this.refreshMediaInfo(running);
       return;
     }
@@ -709,13 +724,26 @@ export class MpvPlayerEngine implements IPlayerEngine {
     const proc = await this.ensureProcess(headers); // falha já emitida como 'error'
     // Forma de array: o build mpv bundled (0.42 dev) rejeita comandos
     // estruturados {name:...} com "invalid parameter" (descoberto no E2E M3).
-    // Options de loadfile também são rejeitadas: start>0 vira seek absoluto.
+    // Retomada (start > 0): options na forma posicional do loadfile —
+    // ['loadfile', url, 'replace', '-1', 'start=<n>'] — aceitas pelo mpv
+    // bundled (probe E2E M3: início em 5.45s). Um seek enviado antes do
+    // file-loaded era rejeitado com a reprodução ainda não inicializada e o
+    // erro era engolido silenciosamente (B1 rodada 1). Se o build rejeitar as
+    // options, cai para loadfile simples + seek diferido no file-loaded.
+    this.pendingStartPositionSec = null;
     try {
-      await proc.client.send(['loadfile', url, 'replace']);
       if (start !== undefined && start > 0) {
-        await proc.client.send(['seek', start, 'absolute']).catch(() => undefined);
+        try {
+          await proc.client.send(['loadfile', url, 'replace', '-1', `start=${start}`]);
+        } catch {
+          this.pendingStartPositionSec = start;
+          await proc.client.send(['loadfile', url, 'replace']);
+        }
+      } else {
+        await proc.client.send(['loadfile', url, 'replace']);
       }
     } catch (error) {
+      this.pendingStartPositionSec = null;
       // falha do loadfile não pode deixar o estado preso em 'loading' (R2-B3):
       // contrato exige falha assíncrona como status 'error'
       this.state.status = 'error';
