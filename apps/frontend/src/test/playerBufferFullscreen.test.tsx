@@ -78,6 +78,16 @@ describe('feedback de buffer na UI (Marco 5, Ponto B-FE)', () => {
     expect(screen.getByTestId('player-status')).toHaveTextContent('Bufferizando…');
   });
 
+  it('pré-buffer em loading com bufferingPercent mostra o número (independe do status)', () => {
+    renderPanel(makeState({ status: 'loading', bufferingPercent: 15 }));
+    expect(screen.getByTestId('player-status')).toHaveTextContent('Bufferizando… 15%');
+  });
+
+  it('bufferingPercent 0 não troca o rótulo do status', () => {
+    renderPanel(makeState({ status: 'playing', bufferingPercent: 0 }));
+    expect(screen.getByTestId('player-status')).toHaveTextContent('Reproduzindo');
+  });
+
   it('faixa de buffer na seek: posição + bufferedAheadSec proporcionais à duração', () => {
     renderPanel(makeState({ positionSec: 600, durationSec: 3600, bufferedAheadSec: 300 }));
     const band = screen.getByTestId('seek-buffer-band');
@@ -130,6 +140,11 @@ describe('HUD de tela cheia com auto-hide (Marco 5, Ponto E-FE)', () => {
     expect(screen.getByTestId('hud-exit-btn')).toBeInTheDocument();
   });
 
+  // Dependência assinada (decisão do tech-lead, rodada 1): no app real o
+  // mousemove e o duplo clique sobre o vídeo só chegam ao DOM do renderer
+  // quando o card de engine t_411f6481 aplicar setIgnoreMouseEvents(true) na
+  // janela owned do mpv. O jsdom não exercita esse pass-through — os eventos
+  // são disparados direto no stage/viewport, onde não existe janela owned.
   it('HUD some após ~3s sem movimento do mouse e volta com movimento', () => {
     renderPanel(makeState());
     enterFullscreen();
@@ -249,6 +264,35 @@ describe('HUD de tela cheia com auto-hide (Marco 5, Ponto E-FE)', () => {
     enterFullscreen();
     expect(screen.getByTestId('hud-live')).toHaveTextContent('Ao vivo');
     expect(screen.queryByTestId('hud-seek-slider')).not.toBeInTheDocument();
+  });
+
+  it('tecla no stage volta a mostrar o HUD após o auto-hide', () => {
+    renderPanel(makeState());
+    enterFullscreen();
+    advanceHudTimers(3000);
+    expect(screen.queryByTestId('hud-bottom')).not.toBeInTheDocument();
+
+    fireEvent.keyDown(screen.getByTestId('player-stage'));
+    expect(screen.getByTestId('hud-bottom')).toBeInTheDocument();
+    // O auto-hide volta a contar e esconde de novo após 3s sem interação.
+    advanceHudTimers(3000);
+    expect(screen.queryByTestId('hud-bottom')).not.toBeInTheDocument();
+  });
+
+  it('foco dentro do stage segura o HUD visível (focus-within)', () => {
+    renderPanel(makeState());
+    enterFullscreen();
+
+    // Tabulando em um controle do HUD: o foco borbulha até o stage e segura
+    // o HUD mesmo após 5s.
+    fireEvent.focus(screen.getByTestId('hud-play-btn'));
+    advanceHudTimers(5000);
+    expect(screen.getByTestId('hud-bottom')).toBeInTheDocument();
+
+    // Saiu do foco: o auto-hide volta a contar e esconde após 3s.
+    fireEvent.blur(screen.getByTestId('hud-play-btn'));
+    advanceHudTimers(3000);
+    expect(screen.queryByTestId('hud-bottom')).not.toBeInTheDocument();
   });
 
   it('sair do fullscreen limpa o timer de auto-hide pendente', () => {

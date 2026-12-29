@@ -123,9 +123,11 @@ export function PlayerPanel({
   // renderer — restrição Win32 — então o HUD nunca é overlay sobre o vídeo).
   const stageRef = useRef<HTMLDivElement | null>(null);
   // HUD de tela cheia: visível por padrão; auto-hide após 3s sem movimento do
-  // mouse (permanece visível com o mouse sobre as faixas ou mídia pausada).
+  // mouse (permanece visível com o mouse sobre as faixas, foco dentro do
+  // stage ou mídia pausada).
   const [hudVisible, setHudVisible] = useState(true);
   const mouseOverHudRef = useRef(false);
+  const focusInStageRef = useRef(false);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isPausedRef = useRef(false);
   // Última requisição de play em estrutura: o retry a repete.
@@ -304,8 +306,11 @@ export function PlayerPanel({
   };
 
   // Auto-hide do HUD: agenda o esconder após HUD_AUTO_HIDE_MS sem movimento
-  // do mouse. Mouse sobre as faixas ou mídia pausada segura o HUD visível;
-  // qualquer movimento no stage reagenda e volta a mostrar as faixas.
+  // do mouse. Mouse sobre as faixas, foco dentro do stage (focus-within) ou
+  // mídia pausada seguram o HUD visível; movimento do mouse ou tecla no
+  // stage reagenda e volta a mostrar as faixas. O pass-through de mousemove
+  // e duplo clique sobre o vídeo para o DOM do renderer é responsabilidade
+  // do card de engine t_411f6481 (setIgnoreMouseEvents na janela owned).
   const cancelHudHide = useCallback(() => {
     if (hideTimerRef.current != null) {
       clearTimeout(hideTimerRef.current);
@@ -316,12 +321,30 @@ export function PlayerPanel({
     cancelHudHide();
     hideTimerRef.current = setTimeout(() => {
       hideTimerRef.current = null;
-      if (!mouseOverHudRef.current && !isPausedRef.current) setHudVisible(false);
+      if (!mouseOverHudRef.current && !focusInStageRef.current && !isPausedRef.current) {
+        setHudVisible(false);
+      }
     }, HUD_AUTO_HIDE_MS);
   }, [cancelHudHide]);
 
   const onStageMouseMove = () => {
     setHudVisible(true);
+    scheduleHudHide();
+  };
+  // Teclado: qualquer tecla no stage revela o HUD e reinicia o auto-hide.
+  const onStageKeyDown = () => {
+    setHudVisible(true);
+    scheduleHudHide();
+  };
+  // focus-within: foco dentro do stage (ex.: tabulando nos controles do HUD)
+  // segura o HUD visível; ao sair do foco o auto-hide volta a contar.
+  const onStageFocus = () => {
+    focusInStageRef.current = true;
+    setHudVisible(true);
+    cancelHudHide();
+  };
+  const onStageBlur = () => {
+    focusInStageRef.current = false;
     scheduleHudHide();
   };
   const onHudMouseEnter = () => {
@@ -344,6 +367,7 @@ export function PlayerPanel({
     if (!isFullscreen) {
       cancelHudHide();
       mouseOverHudRef.current = false;
+      focusInStageRef.current = false;
       return;
     }
     setHudVisible(true);
@@ -398,11 +422,13 @@ export function PlayerPanel({
     (seekEnabled || state?.durationSec != null);
   // Tela cheia só com mídia ativa: sem nada tocando não há o que ampliar.
   const canFullscreen = mediaActive && status !== 'error' && status !== 'ended';
-  // Feedback de pré/re-buffer (Marco 5, Ponto B): o selo de estado ganha o
-  // percentual reportado pelo motor durante 'buffering'.
+  // Feedback de pré/re-buffer (Marco 5, Ponto B): o selo mostra o percentual
+  // sempre que bufferingPercent estiver presente e > 0, independente do
+  // status — pré-buffer em 'loading' também mostra o número (decisão do
+  // tech-lead na revisão rodada 1).
   const bufferingPercent = state?.bufferingPercent ?? null;
   const statusText =
-    status === 'buffering' && bufferingPercent != null
+    bufferingPercent != null && bufferingPercent > 0
       ? `Bufferizando… ${Math.round(bufferingPercent)}%`
       : STATUS_LABELS[status];
   // Faixa do trecho já pré-carregado na barra de seek (posição + bufferedAheadSec).
@@ -485,6 +511,9 @@ export function PlayerPanel({
         data-testid="player-stage"
         ref={stageRef}
         onMouseMove={onStageMouseMove}
+        onKeyDown={onStageKeyDown}
+        onFocus={onStageFocus}
+        onBlur={onStageBlur}
       >
         {isFullscreen && hudVisible ? (
           <div
