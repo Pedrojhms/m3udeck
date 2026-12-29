@@ -57,6 +57,28 @@ describe('discoverMpvBinary', () => {
     });
   });
 
+  it('layout legado mpv/ (sem bin/) também é detectado como bundled', () => {
+    const result = discoverMpvBinary({
+      ...baseInput,
+      fileExists: (candidate) => candidate === path.join('F:/repo', 'mpv', 'mpv.exe'),
+    });
+    expect(result).toEqual({
+      binaryPath: path.join('F:/repo', 'mpv', 'mpv.exe'),
+      source: 'bundled',
+      configuredIgnored: null,
+    });
+  });
+
+  it('bin/mpv/ tem prioridade sobre o legado mpv/', () => {
+    const result = discoverMpvBinary({
+      ...baseInput,
+      fileExists: (candidate) =>
+        candidate === path.join('F:/repo', 'bin', 'mpv', 'mpv.exe') ||
+        candidate === path.join('F:/repo', 'mpv', 'mpv.exe'),
+    });
+    expect(result.binaryPath).toBe(path.join('F:/repo', 'bin', 'mpv', 'mpv.exe'));
+  });
+
   it('entradas relativas do PATH são ignoradas (binary planting, nitpick 1)', () => {
     const result = discoverMpvBinary({
       ...baseInput,

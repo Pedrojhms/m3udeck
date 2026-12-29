@@ -7,6 +7,10 @@ import type { SpawnFn } from './spawn.js';
  * (1) caminho configurado pelo usuário (`configured`),
  * (2) `resources/bin/mpv/mpv.exe` (`bundled`),
  * (3) `mpv.exe` no PATH do Windows (`path`). Sem candidato → `missing_binary`.
+ *
+ * O layout empacotado é `bin/mpv/` (electron-builder.yml extraResources), mas
+ * versões antigas empacotavam em `mpv/` — ambos são aceitos defensivamente
+ * para não perder a detecção ao trocar de pacote.
  */
 
 export type BinarySource = 'configured' | 'bundled' | 'path';
@@ -48,17 +52,22 @@ export function discoverMpvBinary(input: DiscoveryInput): DiscoveryResult {
     }
   }
 
+  // Layouts empacotados aceitos: `bin/mpv/mpv.exe` (canônico, ver
+  // electron-builder.yml) e o legado `mpv/mpv.exe`.
+  const bundledRelatives = [path.join('bin', 'mpv', MPV_EXECUTABLE), path.join('mpv', MPV_EXECUTABLE)];
   for (const dir of input.resourcesDirs) {
-    const candidate = path.join(dir, 'bin', 'mpv', MPV_EXECUTABLE);
-    if (exists(candidate)) {
-      return {
-        binaryPath: candidate,
-        source: 'bundled',
-        configuredIgnored:
-          input.configuredPath !== null && input.configuredPath.length > 0
-            ? input.configuredPath
-            : null,
-      };
+    for (const relative of bundledRelatives) {
+      const candidate = path.join(dir, relative);
+      if (exists(candidate)) {
+        return {
+          binaryPath: candidate,
+          source: 'bundled',
+          configuredIgnored:
+            input.configuredPath !== null && input.configuredPath.length > 0
+              ? input.configuredPath
+              : null,
+        };
+      }
     }
   }
 

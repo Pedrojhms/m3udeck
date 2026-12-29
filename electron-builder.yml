@@ -19,7 +19,7 @@ files:
   - renderer/**
 extraResources:
   - from: resources/bin/mpv/
-    to: mpv/
+    to: bin/mpv/
   - from: resources/icons/
     to: icons/
 win:
