@@ -19,6 +19,17 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Check that the tag matches the package.json version
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::A tag $TAG não corresponde à versão $version do package.json."
+            exit 1
+          fi
+
       - name: Install dependencies
         run: npm ci
 
