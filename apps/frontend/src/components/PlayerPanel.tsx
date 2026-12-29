@@ -8,6 +8,10 @@ import type {
   PlayerState,
 } from '@m3udeck/contracts';
 import { usePlayerViewport } from '../hooks/usePlayerViewport.js';
+import { buildDiagnosticReport, deriveStreamErrorReason } from '../lib/streamError.js';
+
+/** Máximo de tentativas de reconexão ao vivo (espelha RECONNECT_MAX_ATTEMPTS do backend). */
+const RECONNECT_MAX_ATTEMPTS = 3;
 
 interface PlayerPanelProps {
   bridge: IptvBridgeApi;
@@ -79,17 +83,21 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
     }
   };
 
-  const requestFor = useCallback(
-    (item: MediaItem): PlayMediaRequest => ({
+  const requestFor = useCallback((item: MediaItem): PlayMediaRequest => {
+    const request: PlayMediaRequest = {
       itemId: item.id,
       title: item.title,
       streamUrl: item.streamUrl,
       category: item.category,
       headers: item.headers,
-      startPositionSec: item.lastPositionSec,
-    }),
-    [],
-  );
+    };
+    // Itens ao vivo não têm posição resumível: nunca enviar startPositionSec
+    // (o motor interpretaria um start em canal live como DVR incorreto).
+    if (item.category !== 'live' && item.lastPositionSec != null) {
+      request.startPositionSec = item.lastPositionSec;
+    }
+    return request;
+  }, []);
 
   const play = () => {
     if (!selected) return;
@@ -196,9 +204,27 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
   const seekEnabled = state?.seekable ?? (state?.durationSec != null && state.durationSec > 0);
   const mediaActive = status !== 'idle' && status !== 'missing_binary';
   // O slider absoluto só faz sentido com duração conhecida; ao vivo com DVR
-  // (seekable sem duração) mantém apenas os saltos relativos ±10s.
-  const showSeekControls = seekEnabled && mediaActive;
+  // (seekable sem duração) mantém apenas os saltos relativos ±10s. Em erro os
+  // controles de seek ficam ocultos: a posição atual não é confiável até a
+  // reprodução ser restaurada (cartão companheiro do bug mpv).
+  const showSeekControls = seekEnabled && mediaActive && status !== 'error';
   const showSeekBar = showSeekControls && state?.durationSec != null;
+  // Indicador de reconexão ao vivo: o contrato reporta a tentativa ativa
+  // (1..3) enquanto o motor aguarda o próximo backoff após uma queda.
+  const reconnectAttempt = state?.reconnectAttempt ?? null;
+  const reconnecting = reconnectAttempt != null && reconnectAttempt > 0;
+  // Motivo resumido do bloco de erro: padrão claro em errorMessage, senão
+  // resumo de errorDetails (tentativa atual), senão de logMessages do motor.
+  // Todas as linhas já chegam sanitizadas do backend; o fallback bruto é
+  // sanitizado de novo aqui para nunca vazar URL/credencial.
+  const errorReason =
+    status === 'error'
+      ? deriveStreamErrorReason({
+          errorMessage: state?.errorMessage ?? null,
+          errorDetails: state?.errorDetails ?? null,
+          logMessages: diagnostics?.logMessages ?? null,
+        })
+      : null;
   // Selo "Ao vivo" apenas em reprodução de fato: loading/error são transitórios
   // e um VOD não deve piscar o selo com seekable falso momentâneo.
   const showLiveBadge =
@@ -207,6 +233,45 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
   const subTracks = (state?.tracks ?? []).filter((track) => track.type === 'sub');
   const selectedAudioId = audioTracks.find((track) => track.selected)?.id ?? null;
   const selectedSubId = subTracks.find((track) => track.selected)?.id ?? null;
+
+  // Feedback do "Copiar diagnóstico" some sozinha após 2s.
+  const [copyFeedback, setCopyFeedback] = useState<'copied' | 'failed' | null>(null);
+  useEffect(() => {
+    if (copyFeedback == null) return;
+    const timer = setTimeout(() => setCopyFeedback(null), 2000);
+    return () => clearTimeout(timer);
+  }, [copyFeedback]);
+
+  // Ao entrar em erro, os diagnostics são re-solicitados: o ring buffer de
+  // logMessages só reflete a tentativa que falhou no momento da falha, e o
+  // motivo resumido do bloco de erro é derivado dessas linhas sanitizadas.
+  useEffect(() => {
+    if (status !== 'error') return;
+    bridge.player
+      .getDiagnostics()
+      .then(onDiagnostics)
+      .catch(() => undefined);
+  }, [status, bridge, onDiagnostics]);
+
+  const copyDiagnostics = async (): Promise<void> => {
+    const report = buildDiagnosticReport({
+      title: state?.currentTitle ?? selected?.title ?? null,
+      itemId: state?.currentItemId ?? selected?.id ?? null,
+      status,
+      logFile: diagnostics?.logFile ?? null,
+      errorMessage: state?.errorMessage ?? null,
+      errorDetails: state?.errorDetails ?? null,
+      logMessages: diagnostics?.logMessages ?? null,
+    });
+    try {
+      const clipboard = navigator.clipboard;
+      if (clipboard == null) throw new Error('clipboard indisponível');
+      await clipboard.writeText(report);
+      setCopyFeedback('copied');
+    } catch {
+      setCopyFeedback('failed');
+    }
+  };
 
   return (
     <aside className="player-panel" aria-label="Player">
@@ -327,11 +392,40 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
           Bufferizando…
         </p>
       ) : null}
+      {reconnecting ? (
+        <p className="player-indicator player-reconnect" data-testid="player-reconnect" role="status">
+          Reconectando… (tentativa {reconnectAttempt}/{RECONNECT_MAX_ATTEMPTS})
+        </p>
+      ) : null}
       {status === 'error' ? (
         <div className="player-error-block" data-testid="player-error-block" role="alert">
           <p data-testid="player-error-message">
-            {state?.errorMessage ?? 'Erro desconhecido na reprodução.'}
+            {errorReason ?? 'Erro desconhecido na reprodução.'}
           </p>
+          <details className="player-error-details" data-testid="error-details">
+            <summary>Detalhes técnicos</summary>
+            {state?.errorDetails != null && state.errorDetails.length > 0 ? (
+              <ul data-testid="error-details-list">
+                {state.errorDetails.map((line, index) => (
+                  <li key={index}>{line}</li>
+                ))}
+              </ul>
+            ) : (
+              <p data-testid="error-details-empty">Nenhum detalhe técnico para esta tentativa.</p>
+            )}
+            <button
+              type="button"
+              data-testid="copy-diagnostics-btn"
+              onClick={() => void copyDiagnostics()}
+            >
+              Copiar diagnóstico
+            </button>
+            {copyFeedback != null ? (
+              <span className="player-copy-feedback" data-testid="copy-feedback" role="status">
+                {copyFeedback === 'copied' ? 'Diagnóstico copiado.' : 'Falha ao copiar.'}
+              </span>
+            ) : null}
+          </details>
           <button
             type="button"
             data-testid="retry-btn"
