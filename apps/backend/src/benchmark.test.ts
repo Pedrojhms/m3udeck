@@ -83,12 +83,21 @@ describe('benchmark 300.000 itens', () => {
       const searchMs = performance.now() - searchStart;
       expect(search.total).toBe(1);
 
+      // Índice composto (category, title): filtro de categoria + ordenação por
+      // título + LIMIT cedo na ordem do índice — sem ordenar a categoria inteira.
+      const catStart = performance.now();
+      const catPage = catalog.query({ category: 'live', limit: 100, offset: 50_000 });
+      const catMs = performance.now() - catStart;
+      expect(catPage.total).toBe(ITEM_COUNT);
+      expect(catPage.items).toHaveLength(100);
+
       // Margem generosa para máquinas lentas; o objetivo é provar escala, não microtimming.
       // Metas do card: query paginada < 50 ms e listGroups < 200 ms com 300k itens.
       expect(syncMs).toBeLessThan(120_000);
       expect(queryMs).toBeLessThan(2_000);
       expect(groupsMs).toBeLessThan(5_000);
       expect(searchMs).toBeLessThan(2_000);
+      expect(catMs).toBeLessThan(500);
     },
     300_000,
   );
