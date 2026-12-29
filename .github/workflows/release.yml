@@ -37,6 +37,23 @@ jobs:
       - name: Stage release-app/ for electron-builder
         run: node scripts/release/stage-app.mjs
 
+      # O electron-builder envia os artefatos em paralelo e, sem um rascunho prévio,
+      # cada envio cria o seu: a Release sai duplicada.
+      - name: Ensure a single draft Release for the tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          drafts=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name == env.TAG) | .draft')
+          if grep -qx false <<< "$drafts"; then
+            echo "::error::A Release $TAG já está publicada. Crie uma nova versão em vez de mover a tag."
+            exit 1
+          fi
+          if [ -z "$drafts" ]; then
+            gh release create "$TAG" --draft --verify-tag --title "${TAG#v}" --notes ""
+          fi
+
       - name: Build and publish (electron-builder NSIS + Portable)
         run: npx electron-builder --win --publish always
         env:
