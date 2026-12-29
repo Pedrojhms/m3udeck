@@ -52,6 +52,22 @@ export class ElectronViewportHost implements ViewportHost {
       this.hwnd = handle.length >= 8 ? Number(handle.readBigUInt64LE()) : handle.readUInt32LE();
       this.attachParentListener();
       this.applyBounds();
+      // Sem surface composited o mpv desenha num HWND invisível e o usuário
+      // vê tela preta mesmo em `playing`: a janela nasce visível (inativa,
+      // sem roubar foco) na posição da área de conteúdo da pai; a visibilidade
+      // final fica com os bounds da UI (visible=false esconde de novo).
+      if (this.lastBounds === null) {
+        const parent = this.getParent();
+        const origin =
+          parent !== null && !parent.isDestroyed() ? parent.getContentBounds() : { x: 0, y: 0 };
+        this.win.setBounds({
+          x: origin.x,
+          y: origin.y,
+          width: 640,
+          height: 360,
+        });
+      }
+      this.win.showInactive();
     }
     return this.hwnd;
   }

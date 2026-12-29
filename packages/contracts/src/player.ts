@@ -67,6 +67,13 @@ export interface PlayerState {
   tracks: MediaTrack[];
   errorMessage: string | null;
   engineBinaryPath: string | null;
+  /**
+   * Tentativa de reconexão ativa para canais ao vivo (1..3) enquanto o motor
+   * aguarda o próximo backoff após uma queda transitória do stream; ausente ou
+   * `null` quando não há reconexão em andamento. O indicador de reconexão na
+   * UI é responsabilidade do frontend (cartão companheiro).
+   */
+  reconnectAttempt?: number | null;
 }
 
 /**
@@ -85,4 +92,15 @@ export interface EngineDiagnostics {
   binaryPath: string | null;
   version: string | null;
   errorMessage: string | null;
+  /**
+   * Caminho do `--log-file` do processo mpv atual (diretório de logs do app),
+   * ou `null` quando nenhum diretório de logs foi configurado.
+   */
+  logFile?: string | null;
+  /**
+   * Ring buffer sanitizado (~200 mensagens mais recentes, mais antiga primeiro)
+   * dos eventos `log-message` do mpv recebidos via JSON IPC. URLs e credenciais
+   * são mascaradas antes de exposição.
+   */
+  logMessages?: string[];
 }

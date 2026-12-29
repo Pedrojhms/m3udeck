@@ -52,6 +52,16 @@ function resolveResourcesDirs(): string[] {
   return [...dirs];
 }
 
+/** Diretório de logs do app: um `--log-file` por processo mpv (t_abf1f2be). */
+function resolveLogDir(): string {
+  // app.getPath('logs') é o diretório de logs do Electron; fallback userData.
+  try {
+    return path.join(app.getPath('logs'), 'mpv');
+  } catch {
+    return path.join(app.getPath('userData'), 'logs', 'mpv');
+  }
+}
+
 let viewportHost: ElectronViewportHost | null = null;
 
 function createServices(): IpcDependencies {
@@ -73,6 +83,7 @@ function createServices(): IpcDependencies {
     // a viewport dedicada é janela filha da principal: bounds em DIPs relativos
     // à área de conteúdo são convertidos pelo Main (ADR-001).
     viewport: viewportHost,
+    logDir: resolveLogDir(),
   });
   // Toda mutação do motor é emitida para as janelas abertas (canal PLAYER_STATE_CHANGED).
   player.onChange((state) => {
