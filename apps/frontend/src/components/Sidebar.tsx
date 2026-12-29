@@ -21,7 +21,7 @@ export function Sidebar({ section, onSelect }: SidebarProps) {
         <span className="sidebar-brand-mark" aria-hidden="true">
           ▶
         </span>
-        <span className="sidebar-brand-text">IPTV Player</span>
+        <span className="sidebar-brand-text">M3UDeck</span>
       </div>
       <ul className="sidebar-nav">
         {SECTIONS.map((entry) => (

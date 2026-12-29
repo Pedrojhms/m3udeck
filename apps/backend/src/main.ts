@@ -10,6 +10,7 @@ import { MpvPlayerEngine } from './player-engine.js';
 import { PlaylistService } from './playlists.js';
 import { Store, isSqliteAvailable } from './store.js';
 import { SyncService } from './sync.js';
+import { UpdateService } from './update.js';
 import { ElectronViewportHost } from './viewport-host.js';
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
@@ -82,7 +83,11 @@ function createServices(): IpcDependencies {
       win.webContents.send(IPC_CHANNELS.PLAYER_STATE_CHANGED, state);
     }
   });
-  return { playlists, catalog, player };
+  // Update (M4): serviço construído com deps padrão (modo detectado por
+  // PORTABLE_EXECUTABLE_FILE, versão via app.getVersion()); o emitter e os
+  // canais iptv:update:* são registrados em ipc.ts quando o serviço é injetado.
+  const update = new UpdateService();
+  return { playlists, catalog, player, update };
 }
 
 async function createWindow(services: IpcDependencies): Promise<BrowserWindow> {
