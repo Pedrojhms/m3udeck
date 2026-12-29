@@ -101,7 +101,9 @@ describe('benchmark 300.000 itens', () => {
 
       // Margem generosa para máquinas lentas; o objetivo é provar escala, não microtimming.
       // Metas do card: 1ª página por categoria < 200 ms; offset profundo < 500 ms.
-      expect(syncMs).toBeLessThan(120_000);
+      // CI (windows-latest) é ~8x mais lento que a máquina de dev: orçamento dedicado.
+      const syncBudget = process.env.CI ? 300_000 : 120_000;
+      expect(syncMs).toBeLessThan(syncBudget);
       expect(queryMs).toBeLessThan(2_000);
       expect(groupsMs).toBeLessThan(5_000);
       expect(searchMs).toBeLessThan(2_000);
