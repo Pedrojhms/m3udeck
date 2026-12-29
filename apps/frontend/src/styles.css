@@ -1160,6 +1160,18 @@ button:focus-visible {
    player. O HUD (status/reconnect/erro/seek/controles/faixas/volume) é
    reposicionado com `order` para ficar imediatamente abaixo do viewport;
    o vídeo (flex: 1, min-height: 0) ocupa ~80–85% da área vertical. */
+
+/* Regra base do HUD (vale FORA do Teatro): o gap:14px do .player-panel só
+   alcança filhos diretos, então o wrapper reproduz o espaçamento entre os
+   blocos (status/seek/controles/faixas/volume). No Modo Teatro o bloco
+   abaixo mantém gap:10px, centralizado e com largura limitada (maior
+   especificidade vence a base). */
+.player-hud {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
 .player-panel.theater .player-header { order: 0; }
 .player-panel.theater .player-viewport { order: 1; }
 .player-panel.theater .player-warning { order: 2; }

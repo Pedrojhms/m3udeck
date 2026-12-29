@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { App } from '../App.js';
@@ -84,7 +84,10 @@ describe('busca: loading amigável, debounce ~320ms e descarte de respostas', ()
     await user.type(search, 'Canal 12 HD');
 
     // Durante o debounce/refetch: rótulo "Buscando…" com aria-live polite,
-    // spinner presente e a lista anterior montada (atenuada, sem flicker).
+    // spinner presente, lista anterior montada (atenuada + inert, sem
+    // flicker) e — o ponto do fix — loading já derivado no render: entre o
+    // debounce disparar e a resposta chegar não existe quadro com
+    // search-status vazio (antiga janela entre effect e pintura).
     const status = screen.getByTestId('search-status');
     expect(status).toHaveAttribute('aria-live', 'polite');
     expect(status).toHaveAttribute('role', 'status');
@@ -92,13 +95,15 @@ describe('busca: loading amigável, debounce ~320ms e descarte de respostas', ()
     expect(status.querySelector('.catalog-spinner')).not.toBeNull();
     const wrap = screen.getByTestId('catalog-list-wrap');
     expect(wrap).toHaveClass('catalog-list-loading');
+    expect(wrap.hasAttribute('inert')).toBe(true);
     expect(screen.getAllByTestId('catalog-row').length).toBeGreaterThan(0);
 
-    // Resposta pronta: spinner some, atenuação sai e a lista é filtrada.
+    // Resposta pronta: spinner some, atenuação/inert saem e a lista é filtrada.
     await waitFor(() => {
       expect(screen.getByTestId('search-status')).toBeEmptyDOMElement();
     }, { timeout: 2000 });
     expect(screen.getByTestId('catalog-list-wrap')).not.toHaveClass('catalog-list-loading');
+    expect(screen.getByTestId('catalog-list-wrap').hasAttribute('inert')).toBe(false);
     const rows = screen.getAllByTestId('catalog-row');
     expect(rows.length).toBe(1);
     expect(rows[0]).toHaveTextContent('Canal 12 HD');
@@ -131,6 +136,45 @@ describe('busca: loading amigável, debounce ~320ms e descarte de respostas', ()
     await user.keyboard('{Escape}');
     expect(search).toHaveValue('');
     expect(screen.queryByTestId('search-clear')).not.toBeInTheDocument();
+  });
+
+  it('refetch por troca de grupo mostra "Atualizando…" (rótulo só de busca é "Buscando…")', async () => {
+    const bridge = createMockBridge({ engineAvailable: true });
+    const originalQuery = bridge.catalog.query.bind(bridge.catalog);
+    const pending: { resolve: (page: CatalogPage) => void }[] = [];
+    bridge.catalog.query = () =>
+      new Promise((resolve) => {
+        pending.push({ resolve: resolve as (page: CatalogPage) => void });
+      });
+    window.iptvApi = bridge;
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Query inicial pendente até resolver manualmente.
+    await waitFor(() => expect(pending.length).toBe(1), { timeout: 2000 });
+    pending[0]!.resolve(await originalQuery({ category: 'live', offset: 0, limit: 500 }));
+    await screen.findAllByTestId('catalog-row');
+
+    // Grupos carregam em paralelo: espera a primeira opção real existir.
+    const group = screen.getByLabelText('Grupo');
+    await waitFor(() => {
+      expect(within(group).getAllByRole('option').length).toBeGreaterThan(1);
+    }, { timeout: 2000 });
+    const groupOption = within(group).getAllByRole('option')[1] as HTMLOptionElement;
+    await user.selectOptions(group, groupOption.value);
+
+    // Refetch em voo sobre lista não vazia, sem busca envolvida: rótulo
+    // "Atualizando…" (preciso) e lista atenuada/inerte.
+    expect(screen.getByTestId('search-status')).toHaveTextContent('Atualizando…');
+    expect(screen.getByTestId('search-status')).not.toHaveTextContent('Buscando…');
+    expect(screen.getByTestId('catalog-list-wrap')).toHaveClass('catalog-list-loading');
+
+    pending[1]!.resolve(
+      await originalQuery({ category: 'live', groupTitle: groupOption.value, offset: 0, limit: 500 }),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('search-status')).toBeEmptyDOMElement();
+    }, { timeout: 2000 });
   });
 
   it('debounce agrupa as teclas em uma query e seqRef descarta resposta antiga', async () => {
@@ -171,13 +215,19 @@ describe('busca: loading amigável, debounce ~320ms e descarte de respostas', ()
     }, { timeout: 2000 });
     const rowsAfterNew = screen.getAllByTestId('catalog-row').map((row) => row.textContent);
 
-    pending[1]!.resolve(
-      await originalQuery({ category: 'live', search: 'Canal 12', offset: 0, limit: 500 }),
-    );
+    // act garante que a resposta antiga foi PROCESSADA (e descartada pela
+    // guarda seqRef) antes da asserção: sem a guarda, o .then sobrescreveria
+    // a lista com os itens de 'Canal 12' e a comparação abaixo falharia.
+    await act(async () => {
+      pending[1]!.resolve(
+        await originalQuery({ category: 'live', search: 'Canal 12', offset: 0, limit: 500 }),
+      );
+      // Flush dos microtasks: o .then da resposta antiga roda dentro do act.
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     // A resposta antiga não pode sobrescrever a nova.
-    await waitFor(() => {
-      expect(screen.getByTestId('search-status')).toBeEmptyDOMElement();
-    }, { timeout: 2000 });
+    expect(screen.getByTestId('search-status')).toBeEmptyDOMElement();
     expect(screen.getAllByTestId('catalog-row').map((row) => row.textContent)).toEqual(rowsAfterNew);
   });
 });

@@ -82,6 +82,10 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect, on
   // disparada; respostas de tokens obsoletos (troca de aba/filtro/busca) são
   // descartadas, evitando que requisições antigas sobrescrevam o estado atual.
   const seqRef = useRef(0);
+  // Query já resolvida (1ª página): permite derivar o estado de busca no
+  // próprio render — enquanto settledKey não bate com queryKey há refetch em
+  // voo sobre uma lista não vazia, sem depender do effect (M5-F-FE).
+  const [settledKey, setSettledKey] = useState<string | null>(null);
 
   const isMixedSection = section === 'favorites' || section === 'recent';
   const tabCategory = categorizedSection(section);
@@ -119,6 +123,7 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect, on
       .query({ ...currentQuery, offset: 0, limit: PAGE_SIZE })
       .then((page) => {
         if (seq !== seqRef.current) return;
+        setSettledKey(queryKey);
         setItems(page.items);
         setTotal(page.total);
         setHasMore(page.offset + page.items.length < page.total);
@@ -126,6 +131,7 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect, on
       })
       .catch((error: unknown) => {
         if (seq !== seqRef.current) return;
+        setSettledKey(queryKey);
         setErrorMessage(error instanceof Error ? error.message : String(error));
         setStatus('error');
       });
@@ -210,12 +216,17 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect, on
 
   const showSeriesMeta = section === 'series';
 
-  // Busca em andamento: o debounce ainda não disparou (digitação) OU a query
-  // está voando sobre uma lista que já tem itens (refetch). Nesse intervalo a
-  // lista anterior permanece montada, apenas atenuada — sem desmontar/piscar
-  // (M5-F-FE). Respostas obsoletas seguem descartadas pelo token seqRef.
+  // Busca em andamento: derivada no próprio render, sem esperar o effect da
+  // query. Quando o debounce dispara, queryKey muda e settledKey ainda aponta
+  // para a query anterior — isSearching já é true no primeiro quadro (o
+  // spinner não pisca, a região aria-live não esvazia nem re-anuncia). A
+  // lista anterior permanece montada, apenas atenuada/inerte (M5-F-FE).
+  // Respostas obsoletas seguem descartadas pelo token seqRef.
   const searchPending = searchInput !== search;
-  const isSearching = searchPending || (status === 'loading' && items.length > 0);
+  const isSearching = searchPending || (settledKey !== queryKey && items.length > 0);
+  // Rótulo preciso: "Buscando…" só quando a busca está envolvida; troca de
+  // grupo/fonte/categoria é "Atualizando…".
+  const searchActive = searchInput !== '' || search !== '';
 
   const clearSearch = () => {
     setSearchInput('');
@@ -276,7 +287,7 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect, on
               {isSearching ? (
                 <>
                   <span className="catalog-spinner" aria-hidden="true" />
-                  <span>Buscando…</span>
+                  <span>{searchActive ? 'Buscando…' : 'Atualizando…'}</span>
                 </>
               ) : null}
             </span>
@@ -350,6 +361,9 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect, on
         <div
           className={`catalog-list-wrap${isSearching ? ' catalog-list-loading' : ''}`}
           data-testid="catalog-list-wrap"
+          // inert durante o carregamento: além do ponteiro, o teclado não
+          // alcança a lista antiga (Enter não toca item obsoleto).
+          inert={isSearching}
         >
           <CatalogList
             items={items}

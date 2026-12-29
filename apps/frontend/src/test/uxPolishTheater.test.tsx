@@ -527,10 +527,17 @@ describe('M5-D — Modo Teatro 100% altura e HUD compacto', () => {
 
   it('vídeo do teatro: flex 1 com min-height 0 (~80–85% da altura, sem piso de 320px)', () => {
     // Há duas regras .theater para a viewport (order e dimensão): exige a de
-    // dimensão (a que contém flex) e garante que o piso antigo sumiu.
+    // dimensão (a que contém flex) e garante que o piso antigo sumiu —
+    // escopo: só as regras da viewport do teatro (outra regra qualquer
+    // usando 320px não pode quebrar esta asserção).
     expect(stylesCss).toMatch(/\.player-panel\.theater \.player-viewport\s*\{[^}]*flex:\s*1 1 auto[^}]*\}/s);
     expect(stylesCss).toMatch(/\.player-panel\.theater \.player-viewport\s*\{[^}]*min-height:\s*0[^}]*\}/s);
-    expect(stylesCss).not.toMatch(/min-height:\s*320px/);
+    const theaterViewportRules =
+      stylesCss.match(/\.player-panel\.theater \.player-viewport\s*\{[^}]*\}/gs) ?? [];
+    expect(theaterViewportRules.length).toBeGreaterThan(0);
+    for (const rule of theaterViewportRules) {
+      expect(rule).not.toMatch(/min-height:\s*320px/);
+    }
   });
 
   it('HUD existe no DOM e contém controles, seek e volume', async () => {
@@ -554,5 +561,17 @@ describe('M5-D — Modo Teatro 100% altura e HUD compacto', () => {
     expect(ruleBody('.player-panel.theater .player-controls')).toMatch(/justify-content:\s*center/);
     expect(ruleBody('.player-panel.theater .player-controls button')).toMatch(/flex:\s*0 1 auto/);
     expect(stylesCss).toMatch(/\.player-panel\.theater \.player-volume\s*\{[^}]*width:\s*min\(420px, 100%\)/s);
+  });
+
+  it('HUD fora do Teatro: regra base em coluna flex com gap 14px (não perde o espaçamento do painel)', () => {
+    // O gap:14px do .player-panel só alcança filhos diretos; o wrapper
+    // .player-hud precisa reproduzir o espaçamento entre os blocos. A regra
+    // base é âncora de linha (a primeira regra .player-hud do arquivo); o
+    // bloco theater mantém gap:10px por maior especificidade.
+    const base = stylesCss.match(/^\.player-hud\s*\{([^}]*)\}/m)?.[1] ?? '';
+    expect(base).toMatch(/display:\s*flex/);
+    expect(base).toMatch(/flex-direction:\s*column/);
+    expect(base).toMatch(/gap:\s*14px/);
+    expect(stylesCss).toMatch(/\.player-panel\.theater \.player-hud\s*\{[^}]*gap:\s*10px/s);
   });
 });
