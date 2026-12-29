@@ -156,6 +156,10 @@ interface HarnessOptions {
   logDir?: string | null;
   /** Backoff de reconexão ao vivo em ms (índice = tentativa - 1). */
   reconnectBackoffMs?: readonly number[];
+  /** Cache de shaders GPU: ativa `--gpu-shader-cache*` no spawn (Marco 5 C). */
+  shaderCacheDir?: string | null;
+  /** Throttle de emit das props de buffer em ms (Marco 5 B; padrão 300). */
+  bufferThrottleMs?: number;
 }
 
 interface Harness {
@@ -233,6 +237,8 @@ async function makeHarness(options: HarnessOptions = {}): Promise<Harness> {
     ...(options.reconnectBackoffMs !== undefined
       ? { reconnectBackoffMs: options.reconnectBackoffMs }
       : {}),
+    ...(options.shaderCacheDir !== undefined ? { shaderCacheDir: options.shaderCacheDir } : {}),
+    ...(options.bufferThrottleMs !== undefined ? { bufferThrottleMs: options.bufferThrottleMs } : {}),
     ...(options.connectPipe !== undefined ? { connectPipe: options.connectPipe } : {}),
   });
   if (options.withBinary !== false) {
@@ -432,6 +438,8 @@ describe('MpvPlayerEngine', () => {
       'idle-active',
       'paused-for-cache',
       'seekable',
+      'cache-buffering-state',
+      'demuxer-cache-duration',
       'track-list',
     ]);
   });
@@ -1039,7 +1047,15 @@ describe('MpvPlayerEngine', () => {
     expect(args).toContain('--demuxer-lavf-probesize=50000000');
     expect(args).toContain('--network-timeout=10');
     expect(args).toContain('--cache=yes');
-    expect(args).toContain('--demuxer-max-bytes=67108864');
+    // Marco 5 (A): cache/pré-buffer — 150 MiB à frente, 32 MiB atrás, pausa
+    // quando vazio (inclusive no início) e readahead de 60 s
+    expect(args).toContain('--demuxer-max-bytes=150MiB');
+    expect(args).not.toContain('--demuxer-max-bytes=67108864');
+    expect(args).toContain('--cache-pause=yes');
+    expect(args).toContain('--cache-pause-initial=yes');
+    expect(args).toContain('--cache-pause-wait=3');
+    expect(args).toContain('--demuxer-max-back-bytes=32MiB');
+    expect(args).toContain('--demuxer-readahead-secs=60');
     expect(args).toContain(
       '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=4,analyzeduration=10000000',
     );
@@ -1058,17 +1074,40 @@ describe('MpvPlayerEngine', () => {
     expect(argsB.filter((arg) => arg.startsWith('--user-agent='))).toHaveLength(1);
   });
 
-  it('hwdec: título H265 vai para software decode; demais mantêm auto-safe', async () => {
+  it('hwdec: auto-safe para todas as mídias — override H265 removido (Marco 5 C)', async () => {
     const harness = await makeHarness();
+    // título H265 já NÃO vai mais para software decode: o override por regex
+    // foi removido e o auto-safe do d3d11 cobre H.265 nos drivers atuais
     await harness.engine.play({
       itemId: 'h265',
       title: 'PLAYBOY FHD [H265]',
       streamUrl: 'https://a.b/h265.ts',
     });
-    expect(harness.playerProcesses[0]!.args).toContain('--hwdec=no');
+    const args = harness.playerProcesses[0]!.args;
+    expect(args).toContain('--hwdec=auto-safe');
+    expect(args).not.toContain('--hwdec=no');
+    expect(args.filter((arg) => arg.startsWith('--hwdec='))).toHaveLength(1);
+    // demais canais também: auto-safe único, sem duplicação
     const outro = await makeHarness();
     await outro.engine.play({ itemId: 'h264', title: 'Canal HD', streamUrl: 'https://a.b/a.ts' });
     expect(outro.playerProcesses[0]!.args).toContain('--hwdec=auto-safe');
+    expect(outro.playerProcesses[0]!.args).not.toContain('--hwdec=no');
+  });
+
+  it('shader cache: --gpu-shader-cache* só com shaderCacheDir configurado (Marco 5 C)', async () => {
+    const shaderDir = mkdtempSync(path.join(tmpdir(), 'iptv-engine-shader-'));
+    const harness = await makeHarness({ shaderCacheDir: shaderDir });
+    await harness.engine.play({ itemId: 'a', title: 'A', streamUrl: 'https://a.b/a.ts' });
+    const args = harness.playerProcesses[0]!.args;
+    expect(args).toContain('--gpu-shader-cache=yes');
+    expect(args).toContain(`--gpu-shader-cache-dir=${shaderDir}`);
+    // sem a dep: nenhuma flag de shader cache (testes isolados não poluem dir)
+    const sem = await makeHarness();
+    await sem.engine.play({ itemId: 'b', title: 'B', streamUrl: 'https://a.b/b.ts' });
+    expect(sem.playerProcesses[0]!.args.some((arg) => arg.startsWith('--gpu-shader-cache'))).toBe(
+      false,
+    );
+    rmSync(shaderDir, { recursive: true, force: true });
   });
 
   it('observabilidade: --log-file por processo, ring buffer de log-message sanitizado', async () => {
@@ -1316,6 +1355,140 @@ describe('MpvPlayerEngine', () => {
     expect(sanitizeLogText('vo/gpu-next e application/vnd.mp4 ok')).toBe(
       'vo/gpu-next e application/vnd.mp4 ok',
     );
+  });
+
+  // ------------------------------------------------------------ rodada 7 (Marco 5, t_411f6481)
+
+  it('buffer: props de buffer mapeiam para o estado com emit agrupado por throttle', async () => {
+    const harness = await makeHarness({ bufferThrottleMs: 40 });
+    await playAndLoad(harness);
+    const server = lastServer(harness);
+    let emits = 0;
+    harness.engine.onChange(() => {
+      emits += 1;
+    });
+    server.pushEvent({ event: 'property-change', name: 'cache-buffering-state', data: 35 });
+    server.pushEvent({ event: 'property-change', name: 'cache-buffering-state', data: 62 });
+    server.pushEvent({ event: 'property-change', name: 'demuxer-cache-duration', data: 12.34 });
+    // o estado reflete o último valor — o emit é que é agrupado pelo throttle
+    await waitFor(() => harness.engine.getState().bufferingPercent === 62);
+    await waitFor(() => harness.engine.getState().bufferedAheadSec === 12.3);
+    await waitFor(() => emits >= 1);
+    // dentro da janela de throttle não deve vazar um emit por evento
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(emits).toBeLessThanOrEqual(3);
+    const state = harness.engine.getState();
+    expect(state.bufferingPercent).toBe(62);
+    expect(state.bufferedAheadSec).toBe(12.3);
+  });
+
+  it('buffer: valores fora da faixa são clampados; data null vira null', async () => {
+    const harness = await makeHarness();
+    await playAndLoad(harness);
+    const server = lastServer(harness);
+    server.pushEvent({ event: 'property-change', name: 'cache-buffering-state', data: 140 });
+    await waitFor(() => harness.engine.getState().bufferingPercent === 100);
+    server.pushEvent({ event: 'property-change', name: 'cache-buffering-state', data: -5 });
+    await waitFor(() => harness.engine.getState().bufferingPercent === 0);
+    server.pushEvent({ event: 'property-change', name: 'cache-buffering-state', data: null });
+    await waitFor(() => harness.engine.getState().bufferingPercent === null);
+    server.pushEvent({ event: 'property-change', name: 'demuxer-cache-duration', data: null });
+    await waitFor(() => harness.engine.getState().bufferedAheadSec === null);
+  });
+
+  it('buffer: play(), ended, error e stop zeram bufferingPercent/bufferedAheadSec', async () => {
+    const harness = await makeHarness();
+    await playAndLoad(harness);
+    const server = lastServer(harness);
+    server.pushEvent({ event: 'property-change', name: 'cache-buffering-state', data: 50 });
+    server.pushEvent({ event: 'property-change', name: 'demuxer-cache-duration', data: 8 });
+    await waitFor(() => harness.engine.getState().bufferingPercent === 50);
+    // ended: end-file eof zera a observação
+    server.pushEvent({ event: 'end-file', reason: 'eof' });
+    await waitFor(() => harness.engine.getState().status === 'ended');
+    expect(harness.engine.getState().bufferingPercent).toBeNull();
+    expect(harness.engine.getState().bufferedAheadSec).toBeNull();
+    // error: novo play + valor + end-file error
+    await harness.engine.play({ itemId: 'x', title: 'X', streamUrl: 'https://a.b/x.ts' });
+    lastServer(harness).pushEvent({
+      event: 'property-change',
+      name: 'cache-buffering-state',
+      data: 70,
+    });
+    await waitFor(() => harness.engine.getState().bufferingPercent === 70);
+    lastServer(harness).pushEvent({ event: 'end-file', reason: 'error' });
+    await waitFor(() => harness.engine.getState().status === 'error');
+    expect(harness.engine.getState().bufferingPercent).toBeNull();
+    // stop: novo play + valor + stop
+    await harness.engine.play({ itemId: 'y', title: 'Y', streamUrl: 'https://a.b/y.ts' });
+    lastServer(harness).pushEvent({
+      event: 'property-change',
+      name: 'demuxer-cache-duration',
+      data: 12,
+    });
+    await waitFor(() => harness.engine.getState().bufferedAheadSec === 12);
+    await harness.engine.stop();
+    expect(harness.engine.getState().bufferedAheadSec).toBeNull();
+    // play() novo também zera antes do spawn
+    await harness.engine.play({ itemId: 'z', title: 'Z', streamUrl: 'https://a.b/z.ts' });
+    lastServer(harness).pushEvent({
+      event: 'property-change',
+      name: 'cache-buffering-state',
+      data: 90,
+    });
+    await waitFor(() => harness.engine.getState().bufferingPercent === 90);
+    await harness.engine.play({ itemId: 'w', title: 'W', streamUrl: 'https://a.b/w.ts' });
+    expect(harness.engine.getState().bufferingPercent).toBeNull();
+  });
+
+  it('pré-buffer: paused-for-cache antes do file-loaded nunca mostra playing', async () => {
+    const harness = await makeHarness();
+    await harness.engine.play({ itemId: 'a', title: 'A', streamUrl: 'https://a.b/a.ts' });
+    expect(harness.engine.getState().status).toBe('loading');
+    const server = lastServer(harness);
+    // com --cache-pause-initial=yes o mpv pode pausar para cache ANTES do
+    // file-loaded: o estado interno não depende de mediaLoaded
+    server.pushEvent({ event: 'property-change', name: 'paused-for-cache', data: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(harness.engine.getState().status).toBe('loading');
+    server.pushEvent({ event: 'file-loaded' });
+    // pré-buffer em andamento: segue em buffering, não em playing
+    await waitFor(() => harness.engine.getState().status === 'buffering');
+    // cache encheu: agora sim playing
+    server.pushEvent({ event: 'property-change', name: 'paused-for-cache', data: false });
+    await waitFor(() => harness.engine.getState().status === 'playing');
+  });
+
+  it('re-buffer durante reprodução: playing → buffering → playing via paused-for-cache', async () => {
+    const harness = await makeHarness();
+    await playAndLoad(harness);
+    const server = lastServer(harness);
+    server.pushEvent({ event: 'property-change', name: 'paused-for-cache', data: true });
+    await waitFor(() => harness.engine.getState().status === 'buffering');
+    server.pushEvent({ event: 'property-change', name: 'paused-for-cache', data: false });
+    await waitFor(() => harness.engine.getState().status === 'playing');
+  });
+
+  it('reconexão ao vivo: paused-for-cache não tira o buffering da queda', async () => {
+    const harness = await makeHarness({ reconnectBackoffMs: [5, 10, 15] });
+    await harness.engine.play({
+      itemId: 'live-1',
+      title: 'Ao vivo',
+      streamUrl: 'https://a.b/l.ts',
+      category: 'live',
+    });
+    const server = lastServer(harness);
+    server.pushEvent({ event: 'file-loaded' });
+    await waitFor(() => harness.engine.getState().status === 'playing');
+    server.pushEvent({ event: 'end-file', reason: 'eof' });
+    await waitFor(() => harness.engine.getState().status === 'buffering');
+    expect(harness.engine.getState().reconnectAttempt).toBe(1);
+    // o buffering aqui é da queda, não do cache: não vira playing
+    server.pushEvent({ event: 'property-change', name: 'paused-for-cache', data: true });
+    server.pushEvent({ event: 'property-change', name: 'paused-for-cache', data: false });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(harness.engine.getState().status).toBe('buffering');
+    expect(harness.engine.getState().reconnectAttempt).toBe(1);
   });
 });
 

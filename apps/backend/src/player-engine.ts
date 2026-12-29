@@ -44,12 +44,17 @@ const DEFAULT_RECONNECT_BACKOFF_MS: readonly number[] = [1000, 2000, 4000];
 export const DEFAULT_USER_AGENT = 'Lavf/60.16.100';
 /** Logs mpv mais antigos que 7 dias são podados na construção do motor. */
 const LOG_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+/** Throttle padrão de emit das props de buffer (spec Marco 5 B: ~250–500 ms). */
+const DEFAULT_BUFFER_THROTTLE_MS = 300;
 
 /**
- * Args de resiliência validados no mpv 0.42 bundled (probe t_abf1f2be):
+ * Args de resiliência validadas no mpv 0.42 bundled (probe t_abf1f2be):
  * probe maior contra TS ao vivo com PPS atrasado, timeout de rede, cache do
  * demuxer e reconexão lavf. `analyzeduration` só existe como opção lavf —
  * `--analyzeduration` puro derruba o spawn com "option not found".
+ * Cache/pré-buffer do Marco 5 (A, probe t_411f6481 exit 0): cache com pausa
+ * quando vazio (inclusive no início), 150 MiB à frente, 32 MiB atrás e
+ * readahead de 60 s — substitui o `--demuxer-max-bytes=64MiB` antigo.
  */
 const RESILIENT_ARGS: readonly string[] = [
   // `probesize` não é mais opção de topo no 0.42 dev ("option not found",
@@ -57,18 +62,14 @@ const RESILIENT_ARGS: readonly string[] = [
   '--demuxer-lavf-probesize=50000000',
   '--network-timeout=10',
   '--cache=yes',
-  '--demuxer-max-bytes=67108864',
+  '--cache-pause=yes',
+  '--cache-pause-initial=yes',
+  '--cache-pause-wait=3',
+  '--demuxer-max-bytes=150MiB',
+  '--demuxer-max-back-bytes=32MiB',
+  '--demuxer-readahead-secs=60',
   '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=4,analyzeduration=10000000',
 ];
-
-const H265_TITLE_RE = /h[.\- _]?265|hevc/i;
-
-/** H.265 vai para decode por software: o auto-safe do d3d11 escurece a viewport em alguns drivers. */
-export function hwdecArgFor(title: string | null | undefined): string {
-  return title !== null && title !== undefined && H265_TITLE_RE.test(title)
-    ? '--hwdec=no'
-    : '--hwdec=auto-safe';
-}
 
 /**
  * Mascara URLs, credenciais, caminhos absolutos e tokens longos antes de
@@ -172,6 +173,10 @@ const OBSERVED_PROPERTIES = [
   'idle-active',
   'paused-for-cache',
   'seekable',
+  // Marco 5 (B): estado de buffer do demuxer — percentual de pré-buffer/re-buffer
+  // e segundos de mídia já carregada à frente da posição atual.
+  'cache-buffering-state',
+  'demuxer-cache-duration',
   // trilhas podem ser reveladas após o file-loaded (HLS) — observar direto
   // evita depender de um único get_property no carregamento (nitpick 10).
   'track-list',
@@ -215,6 +220,18 @@ export interface PlayerEngineDeps {
   logDir?: string | null;
   /** Backoff de reconexão ao vivo em ms (índice = tentativa - 1). */
   reconnectBackoffMs?: readonly number[];
+  /**
+   * Cache de shaders GPU (`--gpu-shader-cache-dir`): `<userData>/shader-cache`
+   * em runtime; diretório isolado em testes. `null`/ausente ⇒ sem flags de
+   * shader cache (Marco 5 C).
+   */
+  shaderCacheDir?: string | null;
+  /**
+   * Throttle de emit das props de buffer em ms (spec ~250–500; padrão 300).
+   * Eventos de `cache-buffering-state`/`demuxer-cache-duration` atualizam o
+   * estado imediatamente, mas o emit é agrupado por esta janela.
+   */
+  bufferThrottleMs?: number;
 }
 
 interface RunningProcess {
@@ -347,6 +364,20 @@ export class MpvPlayerEngine implements IPlayerEngine {
   private currentTitle: string | null = null;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly shaderCacheDir: string | null;
+  private readonly bufferThrottleMs: number;
+  /**
+   * Pausa por cache independente de `mediaLoaded` (Marco 5): com
+   * `--cache-pause-initial=yes` o mpv pode emitir `paused-for-cache=true`
+   * ANTES do `file-loaded` (pré-buffer inicial). A UI nunca pode mostrar
+   * "Reproduzindo" enquanto o cache enche.
+   */
+  private pausedForCache = false;
+  /** Timer de emit com throttle (trailing edge) das props de buffer. */
+  private bufferTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Há valor de buffer ainda não emitido (evita emit redundante no trailing). */
+  private bufferEmitDirty = false;
+  private lastBufferEmitAt = 0;
 
   constructor(deps: PlayerEngineDeps) {
     this.store = deps.store;
@@ -358,6 +389,8 @@ export class MpvPlayerEngine implements IPlayerEngine {
     this.pipeNamePrefix = deps.pipeNamePrefix ?? '\\\\.\\pipe\\iptv-player-mpv';
     this.logDir = deps.logDir ?? null;
     this.reconnectBackoffMs = deps.reconnectBackoffMs ?? DEFAULT_RECONNECT_BACKOFF_MS;
+    this.shaderCacheDir = deps.shaderCacheDir ?? null;
+    this.bufferThrottleMs = deps.bufferThrottleMs ?? DEFAULT_BUFFER_THROTTLE_MS;
     if (this.logDir !== null) this.pruneOldLogs();
 
     this.state = {
@@ -372,6 +405,9 @@ export class MpvPlayerEngine implements IPlayerEngine {
       tracks: [],
       errorMessage: null,
       engineBinaryPath: null,
+      // Marco 5 (B): observação de buffer — null até o mpv reportar
+      bufferingPercent: null,
+      bufferedAheadSec: null,
     };
 
     const storedBinary = this.store.loadSettings().mpvBinaryPath ?? null;
@@ -500,7 +536,6 @@ export class MpvPlayerEngine implements IPlayerEngine {
     const previous = this.state.engineBinaryPath;
     // captura os headers ANTES do kill: o respawn durante reprodução os preserva
     const headers = this.activeHeaders;
-    const title = this.currentTitle;
     const wasPlaying = this.mediaLoaded;
     this.rediscover();
     if (this.running !== null && this.state.engineBinaryPath !== previous) {
@@ -512,7 +547,7 @@ export class MpvPlayerEngine implements IPlayerEngine {
         this.state.status = 'idle';
       }
       if (this.state.engineBinaryPath !== null) {
-        void this.ensureProcess(headers, title).catch(() => {
+        void this.ensureProcess(headers).catch(() => {
           // erro já refletido no estado via onProcessError/onProcessClose
         });
       }
@@ -565,6 +600,7 @@ export class MpvPlayerEngine implements IPlayerEngine {
     this.state.errorDetails = undefined;
     this.attemptLogs = [];
     this.lastFileError = '';
+    this.clearBufferObservation();
   }
 
   private killProcess(): Promise<void> {
@@ -591,8 +627,8 @@ export class MpvPlayerEngine implements IPlayerEngine {
 
   // ------------------------------------------------------------- processo
 
-  private ensureProcess(headers?: StreamHttpHeaders, title?: string | null): Promise<RunningProcess> {
-    const task = this.lifecycle.then(() => this.ensureProcessInner(headers, title));
+  private ensureProcess(headers?: StreamHttpHeaders): Promise<RunningProcess> {
+    const task = this.lifecycle.then(() => this.ensureProcessInner(headers));
     this.lifecycle = task.then(
       () => undefined,
       () => undefined,
@@ -600,7 +636,7 @@ export class MpvPlayerEngine implements IPlayerEngine {
     return task;
   }
 
-  private async ensureProcessInner(headers?: StreamHttpHeaders, title?: string | null): Promise<RunningProcess> {
+  private async ensureProcessInner(headers?: StreamHttpHeaders): Promise<RunningProcess> {
     if (this.running !== null) {
       if (headersEqual(this.activeHeaders, headers)) {
         return this.running;
@@ -626,9 +662,15 @@ export class MpvPlayerEngine implements IPlayerEngine {
     const args: string[] = [
       `--wid=${hwnd}`,
       `--input-ipc-server=${pipeName}`,
-      // política hwdec: H.265 vai para software decode (o auto-safe do d3d11
-      // escurece a viewport em alguns drivers); demais canais mantêm auto-safe
-      hwdecArgFor(title),
+      // hwdec auto-safe para TODAS as mídias (Marco 5 C): o override
+      // --hwdec=no por regex de H.265 no título foi removido — o auto-safe
+      // do d3d11 cobre H.265 nos drivers atuais (probe t_411f6481).
+      '--hwdec=auto-safe',
+      // cache de shaders GPU: <userData>/shader-cache em runtime, diretório
+      // isolado em testes; sem shaderCacheDir configurado, sem flags (C).
+      ...(this.shaderCacheDir !== null
+        ? ['--gpu-shader-cache=yes', `--gpu-shader-cache-dir=${this.shaderCacheDir}`]
+        : []),
       '--osc=no',
       '--idle=yes',
       '--force-window=yes',
@@ -711,6 +753,7 @@ export class MpvPlayerEngine implements IPlayerEngine {
     }
     this.activeHeaders = undefined;
     this.mediaLoaded = false;
+    this.clearBufferObservation();
     // ao vivo: morte do processo é queda transitória — reconecta com backoff
     if (this.currentCategory === 'live' && !this.intentionalStop) {
       this.scheduleReconnect();
@@ -727,6 +770,7 @@ export class MpvPlayerEngine implements IPlayerEngine {
     running.client.close();
     this.activeHeaders = undefined;
     this.mediaLoaded = false;
+    this.clearBufferObservation();
     if (this.intentionalStop) {
       this.state.status = 'idle';
     } else if (this.currentCategory === 'live') {
@@ -781,11 +825,23 @@ export class MpvPlayerEngine implements IPlayerEngine {
         this.emit();
         return;
       }
-      if (name === 'paused-for-cache' && typeof data === 'boolean' && this.mediaLoaded) {
-        if (data && this.state.status === 'playing') {
+      if (name === 'paused-for-cache' && typeof data === 'boolean') {
+        // Independente de mediaLoaded: com --cache-pause-initial=yes o mpv
+        // pode pausar para cache ANTES do file-loaded (pré-buffer inicial).
+        // A UI nunca pode mostrar "Reproduzindo" enquanto o cache enche.
+        const wasPaused = this.pausedForCache;
+        this.pausedForCache = data;
+        if (data && !wasPaused && this.state.status === 'playing') {
           this.state.status = 'buffering';
           this.emit();
-        } else if (!data && this.state.status === 'buffering') {
+        } else if (
+          !data &&
+          wasPaused &&
+          this.state.status === 'buffering' &&
+          // durante reconexão ao vivo o 'buffering' é da queda, não do cache:
+          // o retorno a 'playing' cabe ao file-loaded da reconexão
+          this.state.reconnectAttempt == null
+        ) {
           this.state.status = 'playing';
           this.emit();
         }
@@ -794,6 +850,20 @@ export class MpvPlayerEngine implements IPlayerEngine {
       if (name === 'seekable' && typeof data === 'boolean') {
         this.state.seekable = data;
         this.emit();
+        return;
+      }
+      if (name === 'cache-buffering-state') {
+        // Marco 5 (B): percentual 0–100 do cache durante pré-buffer/re-buffer;
+        // null quando o mpv não reporta (sem mídia carregada).
+        this.state.bufferingPercent =
+          typeof data === 'number' ? Math.min(100, Math.max(0, Math.round(data))) : null;
+        this.scheduleBufferEmit();
+        return;
+      }
+      if (name === 'demuxer-cache-duration') {
+        // Marco 5 (B): segundos de mídia já pré-carregada à frente da posição.
+        this.state.bufferedAheadSec = typeof data === 'number' ? Math.round(data * 10) / 10 : null;
+        this.scheduleBufferEmit();
         return;
       }
       if (name === 'track-list') {
@@ -824,7 +894,10 @@ export class MpvPlayerEngine implements IPlayerEngine {
       this.mediaLoaded = true;
       // stream voltou: reconexão (se havia) é concluída com sucesso
       this.cancelReconnect();
-      this.state.status = 'playing';
+      // pré-buffer em andamento (paused-for-cache chegou antes do
+      // file-loaded com --cache-pause-initial): segue em 'buffering' até o
+      // cache encher — a UI não mostra "Reproduzindo" antes da hora
+      this.state.status = this.pausedForCache ? 'buffering' : 'playing';
       this.state.errorMessage = null;
       this.state.errorDetails = undefined;
       this.emit();
@@ -841,6 +914,8 @@ export class MpvPlayerEngine implements IPlayerEngine {
     if (event.event === 'end-file') {
       const reason = typeof event['reason'] === 'string' ? event['reason'] : '';
       this.mediaLoaded = false;
+      // fim de arquivo: observação de buffer zerada (ended/error/stop)
+      this.clearBufferObservation();
       // diagnóstico da tentativa atual: file_error do mpv é capturado também
       // no ramo ao vivo (a reconexão esgotada o usa como motivo/fallback).
       if (reason === 'error') {
@@ -978,6 +1053,55 @@ export class MpvPlayerEngine implements IPlayerEngine {
     }
   }
 
+  // ------------------------------------------------------- buffer (Marco 5)
+
+  /**
+   * Zera a observação de buffer (spec Marco 5 B): `bufferingPercent`/
+   * `bufferedAheadSec` voltam a null, o timer de throttle é cancelado e o
+   * estado `pausedForCache` é limpo. Chamado em play(), resetMediaState()
+   * (stop/dispose/troca de binário), end-file (ended/error/stop) e morte de
+   * processo. Quem chama emite em seguida — o helper não emite.
+   */
+  private clearBufferObservation(): void {
+    if (this.bufferTimer !== null) {
+      clearTimeout(this.bufferTimer);
+      this.bufferTimer = null;
+    }
+    this.bufferEmitDirty = false;
+    this.lastBufferEmitAt = 0;
+    this.pausedForCache = false;
+    this.state.bufferingPercent = null;
+    this.state.bufferedAheadSec = null;
+  }
+
+  /**
+   * Emit com throttle (~250–500 ms; padrão 300) para as props de buffer: o
+   * estado é atualizado síncronamente pelo handler, mas o emit à UI é
+   * agrupado — leading edge imediato e trailing edge no fim da janela, sem
+   * emit redundante quando o valor não mudou desde o último emit.
+   */
+  private scheduleBufferEmit(): void {
+    this.bufferEmitDirty = true;
+    const now = Date.now();
+    const elapsed = now - this.lastBufferEmitAt;
+    if (elapsed >= this.bufferThrottleMs) {
+      this.flushBufferEmit(now);
+      return;
+    }
+    if (this.bufferTimer !== null) return; // trailing já agendado
+    this.bufferTimer = setTimeout(() => {
+      this.bufferTimer = null;
+      this.flushBufferEmit(Date.now());
+    }, this.bufferThrottleMs - elapsed);
+  }
+
+  private flushBufferEmit(now: number): void {
+    if (!this.bufferEmitDirty) return;
+    this.bufferEmitDirty = false;
+    this.lastBufferEmitAt = now;
+    this.emit();
+  }
+
   // ------------------------------------------------------------- reconexão
 
   private cancelReconnect(): void {
@@ -1024,7 +1148,7 @@ export class MpvPlayerEngine implements IPlayerEngine {
     try {
       // processo pode ter morrido junto com o stream: respawna se preciso
       const proc =
-        this.running !== null ? this.running : await this.ensureProcess(this.currentHeaders, this.currentTitle);
+        this.running !== null ? this.running : await this.ensureProcess(this.currentHeaders);
       await proc.client.send(['loadfile', this.currentUrl, 'replace']);
     } catch {
       // falha transitória: agenda a próxima tentativa (ou o erro final)
@@ -1078,12 +1202,15 @@ export class MpvPlayerEngine implements IPlayerEngine {
     if (this.state.currentItemId !== null && this.state.currentItemId !== request.itemId) {
       this.recordHistory();
     }
-    // contexto do item atual: base da reconexão ao vivo e do hwdec por título
+    // contexto do item atual: base da reconexão ao vivo (hwdec é uniforme —
+    // auto-safe para todas as mídias, Marco 5 C)
     this.currentCategory = category ?? 'movie';
     this.currentUrl = url;
     this.currentHeaders = headers;
     this.currentTitle = request.title;
     this.cancelReconnect();
+    // nova tentativa: observação de buffer zerada (spec Marco 5 B)
+    this.clearBufferObservation();
     // estado 'loading' emitido ANTES do spawn+connect: a UI recebe feedback
     // imediato mesmo que o connect leve até 5 s (nitpick 7)
     this.state.currentItemId = request.itemId;
@@ -1102,7 +1229,7 @@ export class MpvPlayerEngine implements IPlayerEngine {
     this.mediaLoaded = false;
     this.intentionalStop = false;
     this.emit();
-    const proc = await this.ensureProcess(headers, request.title); // falha já emitida como 'error'
+    const proc = await this.ensureProcess(headers); // falha já emitida como 'error'
     // Forma de array: o build mpv bundled (0.42 dev) rejeita comandos
     // estruturados {name:...} com "invalid parameter" (descoberto no E2E M3).
     // Retomada (start > 0): options na forma posicional do loadfile —

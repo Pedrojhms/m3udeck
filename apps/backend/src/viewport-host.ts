@@ -56,6 +56,11 @@ export class ElectronViewportHost implements ViewportHost {
       });
       const handle = this.win.getNativeWindowHandle();
       this.hwnd = handle.length >= 8 ? Number(handle.readBigUInt64LE()) : handle.readUInt32LE();
+      // Marco 5 (E): a janela filha nunca precisa de mouse — mouse e
+      // duplo-clique atravessam ela e chegam à janela principal, onde a UI
+      // trata os gestos (duplo clique = tela cheia). Sem isto, o mpv sob a
+      // viewport engolia o primeiro clique.
+      this.win.setIgnoreMouseEvents(true);
       this.attachParentListener();
       this.applyBounds();
       // Sem surface composited o mpv desenha num HWND invisível e o usuário

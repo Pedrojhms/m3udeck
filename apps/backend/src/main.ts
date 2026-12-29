@@ -84,6 +84,9 @@ function createServices(): IpcDependencies {
     // à área de conteúdo são convertidos pelo Main (ADR-001).
     viewport: viewportHost,
     logDir: resolveLogDir(),
+    // Marco 5 (C): cache de shaders GPU em <userData>/shader-cache — evita
+    // recompilar shaders a cada spawn e mantém o dir fora do diretório de logs.
+    shaderCacheDir: path.join(app.getPath('userData'), 'shader-cache'),
   });
   // Toda mutação do motor é emitida para as janelas abertas (canal PLAYER_STATE_CHANGED).
   player.onChange((state) => {
