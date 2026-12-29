@@ -45,12 +45,13 @@ jobs:
       - name: Generate SHA256SUMS.txt
         shell: bash
         run: |
-          cd dist
+          cd release
           sha256sum M3UDeck-Setup-*.exe M3UDeck-Portable-*.exe latest.yml > SHA256SUMS.txt
           cat SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
 
       - name: Attach SHA256SUMS.txt to the Release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
-        run: gh release upload "$TAG" dist/SHA256SUMS.txt --clobber
+        run: gh release upload "$TAG" release/SHA256SUMS.txt --clobber

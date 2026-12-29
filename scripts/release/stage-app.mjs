@@ -8,11 +8,13 @@
 //   release-app/
 //     package.json        (name interno "m3udeck", main "dist/main.js",
 //                          type "module", deps de produção)
-//     dist/main.js        (apps/backend/dist)
-//     dist/preload.cjs    (apps/backend/dist)
+//     dist/               (apps/backend/dist inteiro: main.js, preload.cjs,
+//                          catalog.js, store.js, sync.js, player-engine.js,
+//                          viewport-host.js, update.js, parser/*.js etc.)
 //     renderer/           (apps/frontend/dist — index.html + assets)
-//     node_modules/       (apenas as deps de produção, copiadas do workspace)
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+//     node_modules/       (deps de produção + transitivas, resolvidas
+//                          recursivamente a partir do node_modules raiz)
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -49,10 +51,18 @@ const productionDeps = {
   '@m3udeck/contracts': '0.1.0',
 };
 const optionalDeps = { 'electron-updater': 'latest' };
-// Dependências transitivas hoisted pelo npm (react-dom → scheduler;
-// @tanstack/react-virtual → @tanstack/virtual-core). Não vão no package.json
-// do app (não são deps diretas), mas precisam estar no node_modules do
-// staging para o electron-builder não avisar "cannot find path".
+// electron-builder exige range semver (>=4.0.0) no package.json do app
+// empacotado; "latest" é rejeitado. Usa a versão instalada no workspace.
+{
+  const updaterPkgPath = path.join(nodeModulesDir, 'electron-updater', 'package.json');
+  if (existsSync(updaterPkgPath)) {
+    optionalDeps['electron-updater'] = `^${JSON.parse(readFileSync(updaterPkgPath, 'utf8')).version}`;
+  }
+}
+// Rede de segurança: dependências transitivas hoisted pelo npm que não são
+// deps diretas de nada resolvido acima. A resolução recursiva abaixo já as
+// cobre quando o package.json da dependência pai as declara; este liste só
+// evita que um package.json ausente as deixe de fora (e avisa se sumirem).
 const transitiveDeps = ['scheduler', '@tanstack/virtual-core'];
 
 rmSync(releaseAppDir, { recursive: true, force: true });
@@ -60,27 +70,71 @@ mkdirSync(path.join(releaseAppDir, 'dist'), { recursive: true });
 mkdirSync(path.join(releaseAppDir, 'renderer'), { recursive: true });
 mkdirSync(path.join(releaseAppDir, 'node_modules'), { recursive: true });
 
-// 1. Main + preload do backend.
-cpSync(path.join(backendDist, 'main.js'), path.join(releaseAppDir, 'dist', 'main.js'));
-cpSync(path.join(backendDist, 'preload.cjs'), path.join(releaseAppDir, 'dist', 'preload.cjs'));
+// 1. Backend dist inteiro (main.js, preload.cjs, catalog.js, store.js,
+//    sync.js, player-engine.js, viewport-host.js, update.js, parser/*.js…).
+//    Exclui ruído de build: *.test.js, *.d.ts, *.map — o main.js empacotado
+//    só importa os .js de produção; qualquer outro arquivo causaria
+//    ERR_MODULE_NOT_FOUND no .exe se esquecido.
+function copyBackendDist(srcDir, destDir) {
+  for (const entry of readdirSync(srcDir)) {
+    const src = path.join(srcDir, entry);
+    const dest = path.join(destDir, entry);
+    if (statSync(src).isDirectory()) {
+      mkdirSync(dest, { recursive: true });
+      copyBackendDist(src, dest);
+      continue;
+    }
+    if (/\.(test\.js|d\.ts|map)$/.test(entry)) continue;
+    cpSync(src, dest);
+  }
+}
+copyBackendDist(backendDist, path.join(releaseAppDir, 'dist'));
 
 // 2. Renderer (Vite) inteiro.
 cpSync(frontendDist, path.join(releaseAppDir, 'renderer'), { recursive: true });
 
-// 3. node_modules de produção.
-function stageDependency(name, version) {
-  const source = path.join(nodeModulesDir, ...name.split('/'));
-  if (!existsSync(source)) return false;
+// 3. node_modules de produção, com resolução recursiva de dependências.
+//    Cada pacote estagiado lê o próprio package.json no node_modules raiz e
+//    estagia suas `dependencies` (nunca devDependencies), recursivamente.
+//    electron-updater puxa builder-util-runtime, js-yaml, semver, lazy-val,
+//    fs-extra, debug etc. sem lista manual.
+const stagedDependencies = { ...productionDeps };
+const stagedNames = new Set();
+
+function resolvePackageDir(name, fromDir) {
+  const inRoot = path.join(nodeModulesDir, ...name.split('/'));
+  if (existsSync(inRoot)) return inRoot;
+  if (fromDir !== null) {
+    const inParent = path.join(fromDir, 'node_modules', ...name.split('/'));
+    if (existsSync(inParent)) return inParent;
+  }
+  return null;
+}
+
+function stageDependency(name, version, fromDir = null) {
+  if (stagedNames.has(name)) return true;
+  const source = resolvePackageDir(name, fromDir);
+  if (source === null) return false;
+  stagedNames.add(name);
   cpSync(source, path.join(releaseAppDir, 'node_modules', ...name.split('/')), {
     recursive: true,
     // @m3udeck/contracts é symlink de workspace: copia o conteúdo real.
     dereference: true,
   });
+  // Resolución recursiva: dependências diretas do pacote estagiado.
+  const pkgPath = path.join(source, 'package.json');
+  if (existsSync(pkgPath)) {
+    const deps = JSON.parse(readFileSync(pkgPath, 'utf8')).dependencies ?? {};
+    for (const [depName, depVersion] of Object.entries(deps)) {
+      if (!stageDependency(depName, depVersion, source)) {
+        console.warn(`[stage-app] AVISO: dependência transitiva ausente: ${depName} (de ${name})`);
+      }
+    }
+  }
   console.log(`[stage-app] dependência ${name}@${version} estagiada`);
   return true;
 }
 
-const stagedDependencies = { ...productionDeps };
 for (const [name, version] of Object.entries(productionDeps)) {
   if (!stageDependency(name, version)) {
     throw new Error(`dependência de produção ausente em node_modules: ${name}`);
@@ -108,6 +162,7 @@ const appPackage = {
   version: '0.1.0',
   private: true,
   description: 'Aplicativo desktop Windows (Electron + React + mpv) para leitura e reprodução de playlists M3U/M3U8',
+  author: 'Pedrojhms',
   type: 'module',
   main: 'dist/main.js',
   dependencies: stagedDependencies,
