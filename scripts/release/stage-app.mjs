@@ -38,17 +38,20 @@ for (const required of [
   }
 }
 
+const readPackage = (dir) => JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'));
+// A versão do package.json raiz define a versão do app, dos artefatos e da
+// Release em que o electron-builder publica.
+const { version: appVersion } = readPackage(repoRoot);
+
 // Deps de produção do app empacotado. electron-updater é adicionado pelo
 // T-REL-BE (serviço de update); enquanto não instalado, o staging avisa e
 // segue sem ele (o app local não usa update ainda).
-const frontendPkg = JSON.parse(
-  readFileSync(path.join(repoRoot, 'apps', 'frontend', 'package.json'), 'utf8'),
-);
+const frontendPkg = readPackage(path.join(repoRoot, 'apps', 'frontend'));
 const productionDeps = {
   react: frontendPkg.dependencies.react,
   'react-dom': frontendPkg.dependencies['react-dom'],
   '@tanstack/react-virtual': frontendPkg.dependencies['@tanstack/react-virtual'],
-  '@m3udeck/contracts': '0.1.0',
+  '@m3udeck/contracts': readPackage(contractsDir).version,
 };
 const optionalDeps = { 'electron-updater': 'latest' };
 // electron-builder exige range semver (>=4.0.0) no package.json do app
@@ -159,7 +162,7 @@ for (const [name, version] of Object.entries(optionalDeps)) {
 //    electron-builder.yml: productName M3UDeck).
 const appPackage = {
   name: 'm3udeck',
-  version: '0.1.0',
+  version: appVersion,
   private: true,
   description: 'Aplicativo desktop Windows (Electron + React + mpv) para leitura e reprodução de playlists M3U/M3U8',
   author: 'Pedrojhms',
