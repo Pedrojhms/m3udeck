@@ -66,6 +66,12 @@ export interface PlayerState {
   muted: boolean;
   tracks: MediaTrack[];
   errorMessage: string | null;
+  /**
+   * Linhas sanitizadas (~10–15) do mpv da tentativa de reprodução atual
+   * ([error]/[warn] de ffmpeg/stream/demux/vd/vo + event.file_error), para o
+   * bloco "Detalhes técnicos" do erro no Renderer. Opcional/retrocompatível.
+   */
+  errorDetails?: string[];
   engineBinaryPath: string | null;
   /**
    * Tentativa de reconexão ativa para canais ao vivo (1..3) enquanto o motor
