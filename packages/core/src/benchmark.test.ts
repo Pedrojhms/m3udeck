@@ -6,6 +6,7 @@ import type { PlaylistSource } from '@m3udeck/contracts';
 import { CatalogService } from './catalog.js';
 import { Store } from './store.js';
 import { SyncService } from './sync.js';
+import { buildSyntheticPlaylist } from '../test/fixtures/synthetic.js';
 
 /** Escala real das playlists em channels/: 300.000+ entradas. */
 const ITEM_COUNT = 300_000;
@@ -23,16 +24,6 @@ let dir: string;
 let store: Store;
 let catalog: CatalogService;
 
-function buildPlaylist(count: number): string {
-  const lines: string[] = ['#EXTM3U'];
-  for (let i = 0; i < count; i += 1) {
-    const group = i % 3 === 0 ? 'Notícias' : i % 3 === 1 ? 'Esportes' : 'Variedades';
-    lines.push(`#EXTINF:-1 group-title="${group}",Canal ${String(i).padStart(6, '0')}`);
-    lines.push(`https://stream.example/canal-${i}.m3u8`);
-  }
-  return lines.join('\n');
-}
-
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), 'iptv-bench-'));
   store = new Store(dir);
@@ -49,7 +40,7 @@ describe.runIf(RUN_BENCH || !process.env.CI)('benchmark 300.000 itens', () => {
     'parseia em streaming, sincroniza em lotes e consulta via SQL 300.000 itens',
     async () => {
       const file = path.join(dir, 'grande.m3u');
-      writeFileSync(file, buildPlaylist(ITEM_COUNT), 'utf8');
+      writeFileSync(file, buildSyntheticPlaylist({ count: ITEM_COUNT }), 'utf8');
 
       const source: PlaylistSource = {
         id: 'bench',

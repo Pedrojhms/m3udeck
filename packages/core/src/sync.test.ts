@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { PlaylistSource } from '@m3udeck/contracts';
 import { Store } from './store.js';
 import { SyncService } from './sync.js';
+import { createFetchOpener } from '../test/fixtures/http.js';
 
 let dir: string;
 let store: Store;
@@ -32,7 +33,9 @@ function baseSource(overrides: Partial<PlaylistSource>): PlaylistSource {
 beforeEach(async () => {
   dir = mkdtempSync(path.join(tmpdir(), 'iptv-sync-'));
   store = new Store(dir);
-  sync = new SyncService(store);
+  // O Core não conhece HTTP (ADR-004 §1): o teste injeta um opener fetch sobre
+  // o servidor local — mesma superfície que o Desktop injeta em produção.
+  sync = new SyncService(store, createFetchOpener());
   server = createServer((req, res) => {
     if (req.url === '/list.m3u') {
       res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });

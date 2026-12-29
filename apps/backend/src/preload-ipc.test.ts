@@ -1,9 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { IptvBridgeApi, PlaylistSyncProgress } from '@m3udeck/contracts';
-import type { CatalogService } from './catalog.js';
+import type { CatalogService, PlaylistService } from '@m3udeck/core';
 import { registerIpcHandlers } from './ipc.js';
 import type { IPlayerEngine } from './player-engine.js';
-import type { PlaylistService } from './playlists.js';
 
 /**
  * Integração preload ↔ IPC: o preload real é carregado contra um `electron`

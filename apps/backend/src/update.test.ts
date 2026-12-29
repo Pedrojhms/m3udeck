@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 import type { UpdateCheckResult, UpdateStateChangedEvent } from '@m3udeck/contracts';
-import type { CatalogService } from './catalog.js';
+import type { CatalogService, PlaylistService } from '@m3udeck/core';
 import { registerIpcHandlers } from './ipc.js';
-import type { PlaylistService } from './playlists.js';
 import {
   compareVersions,
   detectUpdateMode,

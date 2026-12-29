@@ -9,9 +9,8 @@ import type {
   SeekMode,
   UpdatePlaylistSourceInput,
 } from '@m3udeck/contracts';
-import { CatalogService } from './catalog.js';
+import { CatalogService, PlaylistService } from '@m3udeck/core';
 import type { IPlayerEngine } from './player-engine.js';
-import { PlaylistService } from './playlists.js';
 import type { UpdateService } from './update.js';
 
 export interface IpcDependencies {

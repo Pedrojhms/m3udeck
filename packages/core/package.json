@@ -1,0 +1,29 @@
+{
+  "name": "@m3udeck/core",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Núcleo de catálogo/playlists do M3UDeck: parser M3U/M3U8, store SQLite/FTS5, sync, catálogo e fontes — independente de Electron",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",
+    "test": "vitest run",
+    "bench": "vitest run src/benchmark.test.ts"
+  },
+  "dependencies": {
+    "@m3udeck/contracts": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "vitest": "^5.1.2"
+  }
+}

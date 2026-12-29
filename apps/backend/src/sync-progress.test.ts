@@ -5,12 +5,15 @@ import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, type PlaylistSyncProgress, type PlaylistSource } from '@m3udeck/contracts';
-import type { CatalogService } from './catalog.js';
+import type { CatalogService } from '@m3udeck/core';
+import { PlaylistService, Store, SyncService } from '@m3udeck/core';
 import { registerIpcHandlers } from './ipc.js';
 import type { IPlayerEngine } from './player-engine.js';
-import { PlaylistService } from './playlists.js';
-import { Store } from './store.js';
-import { SyncService } from './sync.js';
+import { createRemoteStreamOpener } from './remote-stream.js';
+
+// Opener de produção sobre os servidores locais de teste — mesma superfície
+// que o Desktop injeta no SyncService (ADR-004 §1).
+const opener = createRemoteStreamOpener();
 
 /**
  * Evento PLAYLIST_SYNC_PROGRESS: o SyncService emite as fases
@@ -104,7 +107,7 @@ function phasesOf(events: PlaylistSyncProgress[]): string[] {
 describe('SyncService — progresso em fases download/parse/persist', () => {
   it('download remoto emite receivedBytes/totalBytes por chunk, parse incremental e persist', async () => {
     const isolated = makeIsolatedStore();
-    const sync = new SyncService(isolated);
+    const sync = new SyncService(isolated, opener);
     const server = createServer((_req, res) => {
       // Content-Length explícito: caminho "total conhecido" do progresso.
       res.writeHead(200, {
@@ -151,7 +154,7 @@ describe('SyncService — progresso em fases download/parse/persist', () => {
 
   it('servidor sem Content-Length (chunked) emite download com totalBytes indefinido', async () => {
     const isolated = makeIsolatedStore();
-    const sync = new SyncService(isolated);
+    const sync = new SyncService(isolated, opener);
     const server = createServer((_req, res) => {
       // Sem Content-Length o Node entrega em chunked: totalBytes fica
       // indefinido e o renderer deve degrada para barra indeterminada.
@@ -180,7 +183,7 @@ describe('SyncService — progresso em fases download/parse/persist', () => {
 
   it('servidor gzip com Content-Length: totalBytes indefinido (fetch descomprime o corpo)', async () => {
     const isolated = makeIsolatedStore();
-    const sync = new SyncService(isolated);
+    const sync = new SyncService(isolated, opener);
     const compressed = gzipSync(Buffer.from(BODY, 'utf8'));
     const server = createServer((_req, res) => {
       // content-length permanece com o tamanho COMPRIMIDO; o fetch manda
@@ -218,7 +221,7 @@ describe('SyncService — progresso em fases download/parse/persist', () => {
 
   it('parse incremental: fixture de 2500 itens emite 1000, 2000 e final exato em ordem crescente', async () => {
     const isolated = makeIsolatedStore();
-    const sync = new SyncService(isolated);
+    const sync = new SyncService(isolated, opener);
     const lines = ['#EXTM3U'];
     for (let i = 0; i < 2500; i += 1) {
       lines.push(`#EXTINF:-1 group-title="Canais",Canal ${i}`);
@@ -255,7 +258,7 @@ describe('SyncService — progresso em fases download/parse/persist', () => {
 
   it('arquivo local não emite download; parse final exato e persist único', async () => {
     const isolated = makeIsolatedStore();
-    const sync = new SyncService(isolated);
+    const sync = new SyncService(isolated, opener);
     const file = path.join(dir, 'local.m3u');
     writeFileSync(
       file,
@@ -275,7 +278,7 @@ describe('SyncService — progresso em fases download/parse/persist', () => {
 
   it('sem onProgress o sync segue normal (nenhum evento, catálogo persistido)', async () => {
     const isolated = makeIsolatedStore();
-    const sync = new SyncService(isolated);
+    const sync = new SyncService(isolated, opener);
     const file = path.join(dir, 'sem-hook.m3u');
     writeFileSync(
       file,
@@ -293,7 +296,7 @@ describe('SyncService — progresso em fases download/parse/persist', () => {
 describe('PlaylistService.syncSource repassa onProgress', () => {
   it('o hook chega ao SyncService com o sourceId correto', async () => {
     const isolated = makeIsolatedStore();
-    const service = new PlaylistService(isolated, new SyncService(isolated));
+    const service = new PlaylistService(isolated, new SyncService(isolated, opener));
     const file = path.join(dir, 'repasse.m3u');
     writeFileSync(
       file,
@@ -316,7 +319,7 @@ describe('PlaylistService.syncSource repassa onProgress', () => {
 describe('IPC — PLAYLIST_SYNC_PROGRESS publicado na janela focada', () => {
   it('handler de sync publica cada fase via webContents.send da janela focada', async () => {
     const isolated = makeIsolatedStore();
-    const playlists = new PlaylistService(isolated, new SyncService(isolated));
+    const playlists = new PlaylistService(isolated, new SyncService(isolated, opener));
     registerIpcHandlers({
       playlists,
       catalog: {} as unknown as CatalogService,
@@ -353,7 +356,7 @@ describe('IPC — PLAYLIST_SYNC_PROGRESS publicado na janela focada', () => {
 
   it('sem janela focada o sync resolve sem publicar (nenhum crash)', async () => {
     const isolated = makeIsolatedStore();
-    const playlists = new PlaylistService(isolated, new SyncService(isolated));
+    const playlists = new PlaylistService(isolated, new SyncService(isolated, opener));
     registerIpcHandlers({
       playlists,
       catalog: {} as unknown as CatalogService,

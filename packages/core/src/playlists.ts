@@ -1,4 +1,3 @@
-import { dialog } from 'electron';
 import type {
   CreatePlaylistSourceInput,
   PlaylistSource,
@@ -33,6 +32,15 @@ function validateLocation(input: CreatePlaylistSourceInput): void {
 }
 
 /**
+ * Diálogos de playlist — injeção de dependência exigida pelo ADR-004 §1: o
+ * Core nunca importa `electron`; o Desktop injeta a implementação nativa
+ * (`electron.dialog`), testes e o futuro modo headless injetam stubs.
+ */
+export interface PlaylistDialogs {
+  pickLocalFile(): Promise<string | null>;
+}
+
+/**
  * CRUD completo de fontes de playlist + sincronização manual.
  * Nenhuma URL hardcoded obrigatória (ADR-002).
  */
@@ -40,6 +48,7 @@ export class PlaylistService {
   constructor(
     private readonly store: Store,
     private readonly sync: SyncService,
+    private readonly dialogs?: PlaylistDialogs,
   ) {}
 
   listSources(): PlaylistSource[] {
@@ -101,16 +110,14 @@ export class PlaylistService {
     return this.sync.syncSource(source, options);
   }
 
+  /**
+   * Abre o seletor nativo de arquivo — a implementação vem injetada pelo
+   * Desktop (ADR-004 §1); sem injeção o serviço lança erro explícito.
+   */
   async pickLocalFile(): Promise<string | null> {
-    const result = await dialog.showOpenDialog({
-      title: 'Selecionar playlist local',
-      properties: ['openFile'],
-      filters: [
-        { name: 'Playlists M3U/M3U8', extensions: ['m3u', 'm3u8'] },
-        { name: 'Todos os arquivos', extensions: ['*'] },
-      ],
-    });
-    if (result.canceled || result.filePaths.length === 0) return null;
-    return result.filePaths[0]!;
+    if (this.dialogs === undefined) {
+      throw new Error('PlaylistService sem PlaylistDialogs injetados (ADR-004 §1)');
+    }
+    return this.dialogs.pickLocalFile();
   }
 }

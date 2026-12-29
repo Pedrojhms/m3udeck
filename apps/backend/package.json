@@ -2,17 +2,17 @@
   "name": "@m3udeck/backend",
   "version": "0.2.0",
   "private": true,
-  "description": "Processo Electron Main + Preload, parser M3U/M3U8, sync/persistência e consultas de catálogo",
+  "description": "Processo Electron Main + Preload, motor mpv, update e viewport — consome @m3udeck/core (catálogo/playlists)",
   "type": "module",
   "main": "dist/main.js",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",
     "build": "tsc -p tsconfig.json",
-    "test": "vitest run",
-    "bench": "vitest run src/benchmark.test.ts"
+    "test": "vitest run"
   },
   "dependencies": {
     "@m3udeck/contracts": "*",
+    "@m3udeck/core": "*",
     "electron-updater": "^6.8.11"
   },
   "devDependencies": {

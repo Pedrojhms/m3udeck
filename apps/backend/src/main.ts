@@ -3,13 +3,18 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { IPC_CHANNELS } from '@m3udeck/contracts';
-import { CatalogService } from './catalog.js';
+import {
+  CatalogService,
+  PlaylistService,
+  Store,
+  SyncService,
+  isSqliteAvailable,
+} from '@m3udeck/core';
 import type { IpcDependencies } from './ipc.js';
 import { registerIpcHandlers } from './ipc.js';
 import { MpvPlayerEngine } from './player-engine.js';
-import { PlaylistService } from './playlists.js';
-import { Store, isSqliteAvailable } from './store.js';
-import { SyncService } from './sync.js';
+import { electronPlaylistDialogs } from './playlist-dialogs.js';
+import { createRemoteStreamOpener } from './remote-stream.js';
 import { UpdateService } from './update.js';
 import { ElectronViewportHost } from './viewport-host.js';
 
@@ -73,8 +78,10 @@ function createServices(): IpcDependencies {
     );
   }
   const store = new Store(resolveStoreDir());
-  const sync = new SyncService(store);
-  const playlists = new PlaylistService(store, sync);
+  // ADR-004 §1: o Core não conhece rede nem Electron — Desktop injeta o
+  // opener fetch e o diálogo nativo.
+  const sync = new SyncService(store, createRemoteStreamOpener());
+  const playlists = new PlaylistService(store, sync, electronPlaylistDialogs);
   const catalog = new CatalogService(store);
   viewportHost = new ElectronViewportHost(() => mainWindow);
   const player = new MpvPlayerEngine({

@@ -2,10 +2,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { PlaylistSource } from '@m3udeck/contracts';
 import { CatalogService } from './catalog.js';
 import { Store } from './store.js';
 import { SyncService } from './sync.js';
+import { buildSyntheticPlaylist, makeSyntheticSource } from '../test/fixtures/synthetic.js';
 
 /** Escala do card t_c2380720: 50.000 entradas por fonte, duas fontes sincronizadas. */
 // No CI a amostra é enxuta (runner compartilhado): a escala funcional continua
@@ -21,31 +21,6 @@ function gcNow(): void {
   const gc = (globalThis as { gc?: () => void }).gc;
   if (gc === undefined) throw new Error('gc indisponível: rode com --expose-gc (vitest.config.ts)');
   gc();
-}
-
-function buildPlaylist(count: number, urlPrefix: string): string {
-  const lines: string[] = ['#EXTM3U'];
-  for (let i = 0; i < count; i += 1) {
-    const group = i % 3 === 0 ? 'Notícias' : i % 3 === 1 ? 'Esportes' : 'Variedades';
-    lines.push(`#EXTINF:-1 group-title="${group}",Canal ${urlPrefix} ${String(i).padStart(6, '0')}`);
-    lines.push(`https://stream.example/${urlPrefix}/canal-${i}.m3u8`);
-  }
-  return lines.join('\n');
-}
-
-function makeSource(id: string, file: string): PlaylistSource {
-  return {
-    id,
-    name: `Fonte ${id}`,
-    kind: 'file',
-    location: file,
-    categoryHint: 'auto',
-    enabled: true,
-    autoRefresh: false,
-    lastSyncedAt: null,
-    itemCount: 0,
-    lastError: null,
-  };
 }
 
 function heapDeltaMB(before: number): number {
@@ -70,10 +45,10 @@ describe('store escalável — duas fontes de 50.000 entradas', () => {
     async () => {
       const fileA = path.join(dir, 'a.m3u');
       const fileB = path.join(dir, 'b.m3u');
-      writeFileSync(fileA, buildPlaylist(PER_SOURCE, 'aaa'), 'utf8');
-      writeFileSync(fileB, buildPlaylist(PER_SOURCE, 'bbb'), 'utf8');
-      const sourceA = makeSource('src-a', fileA);
-      const sourceB = makeSource('src-b', fileB);
+      writeFileSync(fileA, buildSyntheticPlaylist({ count: PER_SOURCE, urlPrefix: 'aaa' }), 'utf8');
+      writeFileSync(fileB, buildSyntheticPlaylist({ count: PER_SOURCE, urlPrefix: 'bbb' }), 'utf8');
+      const sourceA = makeSyntheticSource('src-a', fileA);
+      const sourceB = makeSyntheticSource('src-b', fileB);
       store.saveSources([sourceA, sourceB]);
 
       const sync = new SyncService(store);
@@ -104,8 +79,8 @@ describe('store escalável — duas fontes de 50.000 entradas', () => {
     'favorite e query mantêm heap previsível sobre 100.000 itens',
     async () => {
       const file = path.join(dir, 'grande.m3u');
-      writeFileSync(file, buildPlaylist(PER_SOURCE * 2, 'ccc'), 'utf8');
-      const source = makeSource('src-big', file);
+      writeFileSync(file, buildSyntheticPlaylist({ count: PER_SOURCE * 2, urlPrefix: 'ccc' }), 'utf8');
+      const source = makeSyntheticSource('src-big', file);
       store.saveSources([source]);
       const sync = new SyncService(store);
       const result = await sync.syncSource(source);

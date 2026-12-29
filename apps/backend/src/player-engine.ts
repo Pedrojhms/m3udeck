@@ -17,7 +17,7 @@ import { discoverMpvBinary, probeMpvVersion, type BinarySource } from './mpv-dis
 import { MpvIpcClient, type IpcClient, type IpcEvent } from './mpv-ipc.js';
 import { buildHeaderArgs, sanitizeHttpHeaders, sanitizeStreamUrl } from './mpv-security.js';
 import { defaultSpawn, type SpawnFn } from './spawn.js';
-import type { Store } from './store.js';
+import type { Store } from '@m3udeck/core';
 import type { ViewportHost } from './viewport-host.js';
 
 export const MISSING_BINARY_MESSAGE = 'Binário do mpv não configurado';

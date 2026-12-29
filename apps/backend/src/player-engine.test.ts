@@ -16,7 +16,7 @@ import {
 import type { IpcClient, IpcEvent } from './mpv-ipc.js';
 import { MpvIpcClient } from './mpv-ipc.js';
 import type { SpawnFn, SpawnedProcess } from './spawn.js';
-import { Store, type PlayerSettings } from './store.js';
+import { Store, type PlayerSettings } from '@m3udeck/core';
 
 /**
  * Testes do motor mpv com um servidor fake em Named Pipe real: o harness

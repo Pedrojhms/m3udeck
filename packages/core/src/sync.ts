@@ -42,14 +42,37 @@ function validateRemoteLocation(location: string): void {
 }
 
 /**
- * Sincronização de fontes: download remoto HTTP/HTTPS em streaming para
- * arquivo temporário (timeout por chunk, progresso opcional) ou leitura
+ * Corpo remoto em streaming devolvido pelo opener injetado. `totalBytes` é o
+ * total declarado quando conhecido (Content-Length sem compressão); sob
+ * compressão/indeterminação fica `undefined` (barra indeterminada no renderer).
+ */
+export interface RemoteStream {
+  body: AsyncIterable<Uint8Array>;
+  totalBytes: number | undefined;
+}
+
+/**
+ * Abertura de fontes remotas — injeção de dependência exigida pelo ADR-004 §1:
+ * o Core não conhece rede nem HTTP, só domínio e persistência. O Desktop
+ * (apps/backend) injeta a implementação baseada em `fetch`; testes e o futuro
+ * modo headless injetam stubs.
+ */
+export interface RemoteStreamOpener {
+  openRemoteStream(location: string, signal: AbortSignal): Promise<RemoteStream>;
+}
+
+/**
+ * Sincronização de fontes: download remoto via opener injetado em streaming
+ * para arquivo temporário (timeout por chunk, progresso opcional) ou leitura
  * local em streaming, parse assíncrono por linhas, classificação e inserção
  * em lotes no SQLite — nada de `fetch().text()`/`readFileSync` do arquivo
  * inteiro (playlists de 300+ MB estourariam a string do V8 e a heap).
  */
 export class SyncService {
-  constructor(private readonly store: Store) {}
+  constructor(
+    private readonly store: Store,
+    private readonly remote?: RemoteStreamOpener,
+  ) {}
 
   async syncSource(source: PlaylistSource, options: SyncOptions = {}): Promise<SyncPlaylistResult> {
     const startedAt = Date.now();
@@ -57,6 +80,11 @@ export class SyncService {
       let tempFile: string | null = null;
       let stream: Readable;
       if (source.kind === 'url') {
+        if (this.remote === undefined) {
+          throw new Error(
+            'Fonte remota requer um RemoteStreamOpener injetado no SyncService (ADR-004 §1)',
+          );
+        }
         tempFile = await this.downloadToTempFile(source, options);
         stream = createReadStream(tempFile, { encoding: 'utf8' });
       } else {
@@ -208,10 +236,11 @@ export class SyncService {
   }
 
   /**
-   * Download remoto em streaming para arquivo temporário: `for await` sobre
-   * `response.body` com timeout POR chunk (cada chunk reinicia o timer) e
-   * progresso opcional por chunk (receivedBytes/totalBytes). Devolve o caminho
-   * do arquivo baixado.
+   * Download remoto em streaming para arquivo temporário: o opener injetado
+   * abre a localização e devolve o corpo como AsyncIterable; o Core escreve os
+   * chunks em arquivo temporário com timeout POR chunk (cada chunk reinicia o
+   * timer via AbortSignal) e progresso opcional por chunk
+   * (receivedBytes/totalBytes). Devolve o caminho do arquivo baixado.
    */
   private async downloadToTempFile(
     source: PlaylistSource,
@@ -219,6 +248,12 @@ export class SyncService {
   ): Promise<string> {
     const location = source.location;
     validateRemoteLocation(location);
+    const remote = this.remote;
+    if (remote === undefined) {
+      throw new Error(
+        'Fonte remota requer um RemoteStreamOpener injetado no SyncService (ADR-004 §1)',
+      );
+    }
     const controller = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     const armChunkTimer = () => {
@@ -233,45 +268,22 @@ export class SyncService {
     );
     let receivedBytes = 0;
     try {
-      const response = await fetch(location, {
-        redirect: 'follow',
-        signal: controller.signal,
-        headers: { 'user-agent': 'iptv-windows-player/0.1' },
-      });
-      if (!response.ok) {
-        throw new Error(`Falha no download (${response.status} ${response.statusText}): ${location}`);
-      }
+      const { body, totalBytes } = await remote.openRemoteStream(
+        location,
+        controller.signal,
+      );
       const out = createWriteStream(tempFile);
-      // Total conhecido apenas quando o servidor anuncia Content-Length E o
-      // corpo não está comprimido: o fetch manda accept-encoding e
-      // descomprime o corpo, mas o content-length permanece com o tamanho
-      // COMPRIMIDO — informá-lo como totalBytes faria receivedBytes
-      // (descomprimido) exceder o total (~9,5× no reproduce gzip). Sob
-      // compressão totalBytes fica undefined (barra indeterminada).
-      const contentEncoding = response.headers.get('content-encoding');
-      const uncompressed = contentEncoding === null || contentEncoding === 'identity';
-      const contentLength = response.headers.get('content-length');
-      const parsedLength = contentLength !== null ? Number(contentLength) : Number.NaN;
-      const totalBytes =
-        uncompressed && Number.isFinite(parsedLength) && parsedLength > 0
-          ? parsedLength
-          : undefined;
       try {
-        if (response.body !== null) {
-          // `response.body` é ReadableStream (web) — async-iterável em runtime,
-          // mas sem a tipagem do node Readable.
-          const body = response.body as unknown as AsyncIterable<Uint8Array>;
-          for await (const chunk of body) {
-            receivedBytes += chunk.byteLength;
-            options.onProgress?.({
-              sourceId: source.id,
-              phase: 'download',
-              receivedBytes,
-              totalBytes,
-            });
-            armChunkTimer();
-            if (!out.write(chunk)) await once(out, 'drain');
-          }
+        for await (const chunk of body) {
+          receivedBytes += chunk.byteLength;
+          options.onProgress?.({
+            sourceId: source.id,
+            phase: 'download',
+            receivedBytes,
+            totalBytes,
+          });
+          armChunkTimer();
+          if (!out.write(chunk)) await once(out, 'drain');
         }
         out.end();
         await once(out, 'finish');

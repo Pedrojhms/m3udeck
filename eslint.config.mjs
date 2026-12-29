@@ -20,7 +20,11 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ['packages/contracts/src/**/*.ts', 'apps/backend/**/*.{ts,mts,cts}'],
+    files: [
+      'packages/contracts/src/**/*.ts',
+      'packages/core/**/*.ts',
+      'apps/backend/**/*.{ts,mts,cts}',
+    ],
     languageOptions: {
       globals: {
         ...globals.node,
