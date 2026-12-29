@@ -26,6 +26,7 @@ export class ElectronViewportHost implements ViewportHost {
   private parentListener: {
     parent: BrowserWindow;
     listener: () => void;
+    fullscreenListener: () => void;
   } | null = null;
 
   constructor(private readonly getParent: () => BrowserWindow | null) {}
@@ -41,7 +42,12 @@ export class ElectronViewportHost implements ViewportHost {
         ...(parent !== null && !parent.isDestroyed() ? { parent } : {}),
         skipTaskbar: true,
         focusable: false,
-        backgroundColor: '#000000',
+        // Fundo transparente: com backgroundColor opaco o compositor
+        // DirectComposition do Chromium pinta por cima da swapchain DXGI do
+        // mpv (--wid) e o usuário vê tela preta (bug t_62906c2a, validado ao
+        // vivo em Electron 45 + mpv 0.42 + RTX 5070).
+        transparent: true,
+        hasShadow: false,
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
       });
       this.win.on('closed', () => {
@@ -98,17 +104,31 @@ export class ElectronViewportHost implements ViewportHost {
     parent.on('maximize', listener);
     parent.on('unmaximize', listener);
     parent.on('restore', listener);
-    this.parentListener = { parent, listener };
+    // Tela cheia (botão "Tela cheia" da UI ou Esc): o Electron emite
+    // enter/leave-full-screen na janela dona; a filha precisa reaplicar os
+    // bounds (a área de conteúdo mudou) e voltar ao topo — sem moveTop o
+    // vídeo fica atrás da janela principal em tela cheia (t_62906c2a).
+    const fullscreenListener = (): void => {
+      this.applyBounds();
+      if (this.lastBounds?.visible === true && this.win !== null && !this.win.isDestroyed()) {
+        this.win.moveTop();
+      }
+    };
+    parent.on('enter-full-screen', fullscreenListener);
+    parent.on('leave-full-screen', fullscreenListener);
+    this.parentListener = { parent, listener, fullscreenListener };
   }
 
   private detachParentListener(): void {
     if (this.parentListener === null) return;
-    const { parent, listener } = this.parentListener;
+    const { parent, listener, fullscreenListener } = this.parentListener;
     parent.off('move', listener);
     parent.off('resize', listener);
     parent.off('maximize', listener);
     parent.off('unmaximize', listener);
     parent.off('restore', listener);
+    parent.off('enter-full-screen', fullscreenListener);
+    parent.off('leave-full-screen', fullscreenListener);
     this.parentListener = null;
   }
 

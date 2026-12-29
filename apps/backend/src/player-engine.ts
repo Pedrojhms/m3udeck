@@ -28,6 +28,15 @@ export const MEDIA_ERROR_MESSAGE = 'Erro ao reproduzir a mídia';
 
 /** Tamanho do ring buffer de mensagens de log do mpv exposto em diagnósticos. */
 export const LOG_RING_SIZE = 200;
+/** Máximo de linhas sanitizadas em `PlayerState.errorDetails` (spec: ~10–15). */
+export const ERROR_DETAILS_MAX_LINES = 15;
+/**
+ * Prefixos de subsistema do mpv cujos `[error]`/`[warn]` alimentam
+ * `errorDetails` (ffmpeg/stream/demux/vd/vo). Sem match nenhum, qualquer
+ * `[error]`/`[warn]` da tentativa entra como fallback — o diagnóstico nunca
+ * pode vir vazio quando houve falha.
+ */
+const ERROR_DETAIL_PREFIXES: readonly string[] = ['ffmpeg', 'stream', 'demux', 'vd', 'vo'];
 /** Tentativas máximas de reconexão para canais ao vivo (backoff 1/2/4 s). */
 export const RECONNECT_MAX_ATTEMPTS = 3;
 const DEFAULT_RECONNECT_BACKOFF_MS: readonly number[] = [1000, 2000, 4000];
@@ -61,22 +70,50 @@ export function hwdecArgFor(title: string | null | undefined): string {
     : '--hwdec=auto-safe';
 }
 
-/** Mascara URLs e credenciais antes de expor mensagens de log na UI. */
+/**
+ * Mascara URLs, credenciais, caminhos absolutos e tokens longos antes de
+ * expor mensagens de log na UI (spec t_62906c2a: user:pass@, paths/tokens).
+ */
 export function sanitizeLogText(text: string): string {
   return text
     .replace(/https?:\/\/[^\s'"]+/gi, '[url]')
-    .replace(/\b[^\s:'"]+:[^\s:'"]+@[^\s:'"]+/g, '[cred]');
+    .replace(/\b[^\s:'"]+:[^\s:'"]+@[^\s:'"]+/g, '[cred]')
+    // caminhos absolutos (Windows `C:\...`/`C:/...` e Unix `/...`); o
+    // lookbehind evita mascarar prefixos de subsistema (`vo/gpu-next`,
+    // `application/vnd…`) — só caminho de verdade (início/branco/`=`) casa
+    .replace(/(?<![A-Za-z0-9])(?:[A-Za-z]:[\\/]|\/)[^\s'"|,;]{6,}/g, '[path]')
+    // tokens longos (hex/base64 de CDN, assinaturas, chaves de API)
+    .replace(/\b[A-Za-z0-9+/=_-]{32,}\b/g, '[token]');
 }
 
-/** Motivo resumido (sem URL) derivado do ring buffer de logs do mpv. */
-export function summarizeLogReason(messages: readonly string[]): string | null {
+/**
+ * Motivo resumido (sem URL) derivado do ring de logs da tentativa atual.
+ * Percorre de trás para frente (mensagem mais recente primeiro) e cobre:
+ * DNS/host offline, conexão recusada/resetada, timeout, HTTP
+ * 401/403/404/410/429/458/5xx, TLS/SSL, codec/formato não suportado,
+ * arquivo vazio/incompleto (.aria2), fluxo corrompido e EOF. Só linhas
+ * `[error]`/`[warn]` são consideradas (alinhado a errorDetails — número
+ * solto em linha `info`, ex. bitrate 512 kb/s, não vira falso positivo).
+ * Sem match em nenhuma linha, usa o `file_error` do mpv (end-file reason
+ * 'error') como fallback, sanitizado.
+ */
+export function summarizeLogReason(
+  messages: readonly string[],
+  fileError?: string | null,
+): string | null {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
-    if (/could not resolve hostname/i.test(message)) {
+    // Motivo só de linhas [error]/[warn] (alinhado a errorDetails): número
+    // solto em linha info (bitrate 512 kb/s) não vira falso positivo 5xx.
+    if (!/^\[(?:error|warn)\]/i.test(message)) continue;
+    if (/could not resolve hostname|\bdns\b/i.test(message)) {
       return 'Canal offline: o hostname do servidor não resolve';
     }
     if (/connection refused/i.test(message)) {
       return 'Conexão recusada pelo servidor do canal';
+    }
+    if (/connection reset/i.test(message)) {
+      return 'Conexão reiniciada pelo servidor do canal';
     }
     if (/timed?\s?out/i.test(message)) {
       return 'Timeout de rede ao conectar no canal';
@@ -90,12 +127,37 @@ export function summarizeLogReason(messages: readonly string[]): string | null {
     if (/\b404\b|not found/i.test(message)) {
       return 'Canal não encontrado no servidor (404)';
     }
+    if (/\b410\b|\bgone\b/i.test(message)) {
+      return 'Canal removido do servidor (410)';
+    }
+    if (/\b429\b|too many requests/i.test(message)) {
+      return 'Muitas requisições ao servidor do canal (429)';
+    }
+    if (/\b458\b/i.test(message)) {
+      return 'Servidor do canal limitou a conexão (458)';
+    }
+    if (/\b5\d{2}\b|internal server error|bad gateway|service unavailable/i.test(message)) {
+      return 'Erro no servidor do canal (5xx)';
+    }
+    if (/\bssl\b|\btls\b|certificate|handshake/i.test(message)) {
+      return 'Falha TLS/SSL na conexão com o canal';
+    }
+    if (/unsupported (codec|format|pixel|stream)|unknown (codec|file format)|decoder .*not found|failed to recognize file format/i.test(message)) {
+      return 'Codec ou formato não suportado';
+    }
+    if (/\.aria2\b/i.test(message)) {
+      return 'Arquivo vazio ou incompleto (download .aria2 não finalizado)';
+    }
     if (/no frame|non-existing pps|corrupt/i.test(message)) {
       return 'Fluxo de vídeo corrompido ou incompleto';
     }
     if (/\beof\b|end of file/i.test(message)) {
       return 'O servidor encerrou a transmissão';
     }
+  }
+  const trimmed = typeof fileError === 'string' ? fileError.trim() : '';
+  if (trimmed.length > 0) {
+    return sanitizeLogText(trimmed);
   }
   return null;
 }
@@ -270,6 +332,14 @@ export class MpvPlayerEngine implements IPlayerEngine {
   private readonly reconnectBackoffMs: readonly number[];
   /** Ring buffer sanitizado de `log-message` do mpv (mais antiga primeiro). */
   private readonly logRing: string[] = [];
+  /**
+   * Ring da tentativa de play() atual: isolado por item para que erros de um
+   * item anterior não contaminem o diagnóstico (errorDetails/summarizeLogReason)
+   * do atual (spec t_62906c2a item 3). Resetado em play()/resetMediaState().
+   */
+  private attemptLogs: string[] = [];
+  /** `file_error` do último end-file reason 'error' da tentativa atual. */
+  private lastFileError = '';
   private currentLogFile: string | null = null;
   private currentCategory: MediaCategory = 'movie';
   private currentUrl = '';
@@ -492,6 +562,9 @@ export class MpvPlayerEngine implements IPlayerEngine {
     this.state.seekable = undefined;
     this.state.tracks = [];
     this.state.errorMessage = null;
+    this.state.errorDetails = undefined;
+    this.attemptLogs = [];
+    this.lastFileError = '';
   }
 
   private killProcess(): Promise<void> {
@@ -595,7 +668,11 @@ export class MpvPlayerEngine implements IPlayerEngine {
       await this.registerObservers(client);
       // observabilidade: assina os log-message do mpv via JSON IPC (ring
       // buffer sanitizado exposto em diagnósticos); melhor esforço.
-      await client.send(['request_log_messages', true, 'v', 'v', 0]).catch(() => undefined);
+      // Aridade real validada no mpv 0.42 bundled (probe t_62906c2a): um
+      // único argumento (nível mínimo). A forma antiga de 5 elementos era
+      // rejeitada com "invalid parameter" e engolida pelo .catch — nenhum
+      // log-message chegava ao ring.
+      await client.send(['request_log_messages', 'info']).catch(() => undefined);
     } catch (error) {
       client.close();
       child.kill();
@@ -749,6 +826,7 @@ export class MpvPlayerEngine implements IPlayerEngine {
       this.cancelReconnect();
       this.state.status = 'playing';
       this.state.errorMessage = null;
+      this.state.errorDetails = undefined;
       this.emit();
       // retomada diferida: seek só depois que o mpv inicializou o arquivo
       // (fallback quando as options do loadfile foram rejeitadas — B1 R1)
@@ -763,6 +841,11 @@ export class MpvPlayerEngine implements IPlayerEngine {
     if (event.event === 'end-file') {
       const reason = typeof event['reason'] === 'string' ? event['reason'] : '';
       this.mediaLoaded = false;
+      // diagnóstico da tentativa atual: file_error do mpv é capturado também
+      // no ramo ao vivo (a reconexão esgotada o usa como motivo/fallback).
+      if (reason === 'error') {
+        this.lastFileError = typeof event['file_error'] === 'string' ? event['file_error'] : '';
+      }
       // ao vivo: eof do servidor ou erro de reprodução são quedas transitórias
       // — reconexão com backoff 1/2/4 s (máx 3) em vez de morte silenciosa
       if (
@@ -779,7 +862,9 @@ export class MpvPlayerEngine implements IPlayerEngine {
         this.emit();
       } else if (reason === 'error') {
         this.state.status = 'error';
-        this.state.errorMessage = MEDIA_ERROR_MESSAGE;
+        this.state.errorDetails = this.collectErrorDetails(this.lastFileError);
+        this.state.errorMessage =
+          summarizeLogReason(this.attemptLogs, this.lastFileError) ?? MEDIA_ERROR_MESSAGE;
         this.emit();
       } else if (
         reason === 'stop' &&
@@ -838,6 +923,40 @@ export class MpvPlayerEngine implements IPlayerEngine {
     if (this.logRing.length > LOG_RING_SIZE) {
       this.logRing.splice(0, this.logRing.length - LOG_RING_SIZE);
     }
+    // ring da tentativa atual: diagnóstico de erro isolado por item (spec
+    // t_62906c2a item 3) — erros do item anterior não contaminam o atual.
+    this.attemptLogs.push(line);
+    if (this.attemptLogs.length > LOG_RING_SIZE) {
+      this.attemptLogs.splice(0, this.attemptLogs.length - LOG_RING_SIZE);
+    }
+  }
+
+  /**
+   * Linhas sanitizadas da tentativa atual para `PlayerState.errorDetails`
+   * (spec t_62906c2a item 5): `file_error` do mpv (quando há) + até
+   * ERROR_DETAILS_MAX_LINES mensagens `[error]`/`[warn]` dos subsistemas
+   * ffmpeg/stream/demux/vd/vo. Sem match de prefixo, qualquer `[error]`/
+   * `[warn]` da tentativa entra como fallback — o diagnóstico nunca vem vazio
+   * quando houve falha.
+   */
+  private collectErrorDetails(fileError: string): string[] {
+    const details: string[] = [];
+    const trimmed = fileError.trim();
+    if (trimmed.length > 0) details.push(sanitizeLogText(trimmed));
+    const prefixRe = new RegExp(
+      `^\\[(?:error|warn)\\] (?:${ERROR_DETAIL_PREFIXES.join('|')})\\b`,
+      'i',
+    );
+    const anyRe = /^\[(?:error|warn)\]/i;
+    const candidates = this.attemptLogs.filter((line) => prefixRe.test(line));
+    const picked =
+      candidates.length > 0
+        ? candidates
+        : this.attemptLogs.filter((line) => anyRe.test(line));
+    for (const line of picked.slice(-ERROR_DETAILS_MAX_LINES)) {
+      if (!details.includes(line)) details.push(line);
+    }
+    return details.slice(0, ERROR_DETAILS_MAX_LINES);
   }
 
   /** Poda logs mpv antigos (>7 dias) do diretório de logs na construção. */
@@ -878,7 +997,12 @@ export class MpvPlayerEngine implements IPlayerEngine {
   private scheduleReconnect(): void {
     this.reconnectAttempts += 1;
     if (this.reconnectAttempts > RECONNECT_MAX_ATTEMPTS) {
-      this.failWithReason(summarizeLogReason(this.logRing) ?? MEDIA_ERROR_MESSAGE);
+      // esgotadas: motivo e detalhes vêm do ring da tentativa atual (não do
+      // ring global — erros de item anterior não contaminam este diagnóstico)
+      this.state.errorDetails = this.collectErrorDetails(this.lastFileError);
+      this.failWithReason(
+        summarizeLogReason(this.attemptLogs, this.lastFileError) ?? MEDIA_ERROR_MESSAGE,
+      );
       return;
     }
     const delay =
@@ -970,6 +1094,10 @@ export class MpvPlayerEngine implements IPlayerEngine {
     this.state.tracks = [];
     this.state.seekable = category !== 'live';
     this.state.errorMessage = null;
+    this.state.errorDetails = undefined;
+    // nova tentativa: ring de diagnóstico isolado (spec t_62906c2a item 3)
+    this.attemptLogs = [];
+    this.lastFileError = '';
     this.state.status = 'loading';
     this.mediaLoaded = false;
     this.intentionalStop = false;
