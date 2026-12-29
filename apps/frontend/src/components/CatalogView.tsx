@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CatalogQuery, GroupSummary, IptvBridgeApi, MediaItem, PlaylistSource } from '@m3udeck/contracts';
-import { loadAllItems } from '../api/pagination.js';
 import { useDebouncedValue } from '../hooks/useDebouncedValue.js';
 import { CatalogList } from './CatalogList.js';
 
 export type CatalogSection = 'live' | 'movie' | 'series' | 'favorites' | 'recent';
+
+/** Tamanho da página do contrato `catalog.query` (mesmo limite do backend). */
+const PAGE_SIZE = 500;
 
 interface CatalogViewProps {
   bridge: IptvBridgeApi;
@@ -44,34 +46,65 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect }: 
   const [sourceId, setSourceId] = useState('');
   const [items, setItems] = useState<MediaItem[]>([]);
   const [total, setTotal] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [groups, setGroups] = useState<GroupSummary[]>([]);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  // Token de sequência: toda requisição carrega o token do momento em que foi
+  // disparada; respostas de tokens obsoletos (troca de aba/filtro/busca) são
+  // descartadas, evitando que requisições antigas sobrescrevam o estado atual.
+  const seqRef = useRef(0);
 
   const baseQuery = useMemo(() => baseQueryFor(section), [section]);
   const queryKey = JSON.stringify({ ...baseQuery, search, groupTitle, sourceId });
+  const currentQuery = useMemo<CatalogQuery>(
+    () => ({ ...baseQuery, search, groupTitle: groupTitle || undefined, sourceId: sourceId || undefined }),
+    [baseQuery, search, groupTitle, sourceId],
+  );
 
+  // Carrega apenas a 1ª página: o contador usa `page.total` desde o início e o
+  // scroll infinito (CatalogList → onLoadMore) acumula as páginas seguintes.
   useEffect(() => {
-    let cancelled = false;
+    const seq = (seqRef.current += 1);
     setStatus('loading');
     setErrorMessage(null);
-    const query: CatalogQuery = { ...baseQuery, search, groupTitle: groupTitle || undefined, sourceId: sourceId || undefined };
-    loadAllItems(bridge, query)
-      .then((all) => {
-        if (cancelled) return;
-        setItems(all);
-        setTotal(all.length);
+    setLoadingMore(false);
+    bridge.catalog
+      .query({ ...currentQuery, offset: 0, limit: PAGE_SIZE })
+      .then((page) => {
+        if (seq !== seqRef.current) return;
+        setItems(page.items);
+        setTotal(page.total);
+        setHasMore(page.offset + page.items.length < page.total);
         setStatus('ready');
       })
       .catch((error: unknown) => {
-        if (cancelled) return;
+        if (seq !== seqRef.current) return;
         setErrorMessage(error instanceof Error ? error.message : String(error));
         setStatus('error');
       });
-    return () => {
-      cancelled = true;
-    };
   }, [bridge, queryKey]);
+
+  const loadMore = useCallback(() => {
+    if (loadingMore || !hasMore) return;
+    const seq = seqRef.current;
+    setLoadingMore(true);
+    bridge.catalog
+      .query({ ...currentQuery, offset: items.length, limit: PAGE_SIZE })
+      .then((page) => {
+        if (seq !== seqRef.current) return;
+        setItems((previous) => [...previous, ...page.items]);
+        setTotal(page.total);
+        setHasMore(page.offset + page.items.length < page.total);
+        setLoadingMore(false);
+      })
+      .catch((error: unknown) => {
+        if (seq !== seqRef.current) return;
+        setLoadingMore(false);
+        setErrorMessage(error instanceof Error ? error.message : String(error));
+      });
+  }, [bridge, currentQuery, loadingMore, hasMore, items.length]);
 
   useEffect(() => {
     let cancelled = false;
@@ -186,6 +219,11 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect }: 
           Erro ao carregar o catálogo: {errorMessage}
         </p>
       ) : null}
+      {status === 'ready' && errorMessage ? (
+        <p className="catalog-status catalog-error" role="alert">
+          Falha ao carregar mais itens: {errorMessage}
+        </p>
+      ) : null}
       {status === 'ready' && items.length === 0 ? (
         <p className="catalog-status" data-testid="catalog-empty">
           Nenhum item nesta visão. Ajuste a busca ou os filtros.
@@ -198,6 +236,9 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect }: 
           showSeriesMeta={showSeriesMeta}
           onSelect={onSelect}
           onToggleFavorite={toggleFavorite}
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          onLoadMore={loadMore}
         />
       ) : null}
     </section>

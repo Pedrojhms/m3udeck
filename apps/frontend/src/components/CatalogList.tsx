@@ -1,9 +1,11 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { MediaItem } from '@m3udeck/contracts';
 import { ItemRow } from './ItemRow.js';
 
 export const ROW_HEIGHT = 64;
+/** Dispara o carregamento da próxima página quando faltam N linhas para o fim. */
+const LOAD_MORE_AHEAD = 15;
 
 interface CatalogListProps {
   items: MediaItem[];
@@ -11,13 +13,28 @@ interface CatalogListProps {
   showSeriesMeta: boolean;
   onSelect: (item: MediaItem) => void;
   onToggleFavorite: (item: MediaItem) => void;
+  hasMore: boolean;
+  loadingMore: boolean;
+  onLoadMore: () => void;
 }
 
 /**
  * Lista virtualizada real (@tanstack/react-virtual): apenas as linhas visíveis
  * (mais overscan) entram na DOM, mesmo com 10.000+ itens carregados.
+ *
+ * Scroll infinito: ao aproximar do fim da janela acumulada, pede a próxima
+ * página via `onLoadMore` — o catálogo nunca materializa o total de uma vez.
  */
-export function CatalogList({ items, selectedId, showSeriesMeta, onSelect, onToggleFavorite }: CatalogListProps) {
+export function CatalogList({
+  items,
+  selectedId,
+  showSeriesMeta,
+  onSelect,
+  onToggleFavorite,
+  hasMore,
+  loadingMore,
+  onLoadMore,
+}: CatalogListProps) {
   const parentRef = useRef<HTMLDivElement | null>(null);
 
   const virtualizer = useVirtualizer({
@@ -26,6 +43,14 @@ export function CatalogList({ items, selectedId, showSeriesMeta, onSelect, onTog
     estimateSize: () => ROW_HEIGHT,
     overscan: 8,
   });
+
+  const virtualItems = virtualizer.getVirtualItems();
+  const lastVisibleIndex = virtualItems.length > 0 ? virtualItems[virtualItems.length - 1]!.index : -1;
+
+  useEffect(() => {
+    if (!hasMore || loadingMore) return;
+    if (lastVisibleIndex >= items.length - LOAD_MORE_AHEAD) onLoadMore();
+  }, [lastVisibleIndex, items.length, hasMore, loadingMore, onLoadMore]);
 
   return (
     <div className="catalog-scroll" ref={parentRef} data-testid="catalog-scroll" role="list" aria-label="Catálogo">
@@ -58,6 +83,11 @@ export function CatalogList({ items, selectedId, showSeriesMeta, onSelect, onTog
           );
         })}
       </div>
+      {loadingMore && hasMore ? (
+        <div className="catalog-loading-more" data-testid="catalog-loading-more">
+          Carregando mais itens…
+        </div>
+      ) : null}
     </div>
   );
 }
