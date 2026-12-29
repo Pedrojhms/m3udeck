@@ -91,6 +91,8 @@ button:focus-visible {
 .app-shell {
   display: grid;
   grid-template-columns: 220px 1fr 320px;
+  /* Linha 1: faixa inline do banner de atualização (auto); linha 2: app. */
+  grid-template-rows: auto 1fr;
   height: 100%;
   overflow: hidden;
 }
@@ -260,7 +262,9 @@ button:focus-visible {
 
 .item-row.selected {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
-  border-left: 3px solid var(--accent);
+  /* Faixa lateral de 3px via box-shadow inset: sem deslocar o conteúdo
+     (uma borda lateral empurraria o texto da linha selecionada). */
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 .item-logo {
@@ -538,11 +542,9 @@ button:focus-visible {
 }
 
 .player-status-badge {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: 12px;
   border-radius: 999px;
-  padding: 3px 10px;
+  padding: 2px 10px;
   border: 1px solid var(--border);
   color: var(--text-muted);
 }
@@ -571,11 +573,16 @@ button:focus-visible {
 
 .player-controls {
   display: flex;
+  /* Wrap limpo: os quatro botões sempre cabem sem scroll horizontal nem
+     corte do rótulo "Tela cheia" (min-width: max-content + nowrap). */
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .player-controls button {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: max-content;
+  white-space: nowrap;
 }
 
 .player-volume {
@@ -597,6 +604,7 @@ button:focus-visible {
 
 /* Viewport dedicada do motor nativo (mpv embutido via --wid) */
 .player-viewport {
+  position: relative;
   aspect-ratio: 16 / 9;
   width: 100%;
   background: #000;
@@ -607,6 +615,21 @@ button:focus-visible {
 .player-viewport.fullscreen {
   border: none;
   border-radius: 0;
+}
+
+/* Placeholder amigável dentro da caixa do player quando nada está tocando
+   (idle/missing_binary/error); o motor recebe visible: false e não cobre. */
+.player-viewport-placeholder {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-muted);
 }
 
 /* Fluxo guiado de diagnóstico do binário */
@@ -627,11 +650,38 @@ button:focus-visible {
 
 .player-warning-actions {
   display: flex;
+  /* Wrap: "Escolher mpv.exe…" nunca quebra em duas linhas nem é cortado. */
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .player-warning-actions button {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: max-content;
+  white-space: nowrap;
+}
+
+/* Ação secundária discreta ("Verificar novamente"). */
+.player-warning-actions button.secondary {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.player-warning-actions button.secondary:hover {
+  border-color: var(--border);
+  color: var(--text);
+}
+
+/* Link externo para builds oficiais do mpv (nova aba, rel seguro). */
+.player-warning-download {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.player-warning-download a {
+  color: var(--accent);
 }
 
 /* Indicadores de estado (loading/buffering) */
@@ -729,8 +779,8 @@ button:focus-visible {
   min-width: 52px;
 }
 
+/* Selo "Ao vivo" dentro da barra de estado (junto do selo de estado). */
 .player-live {
-  align-self: flex-start;
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -806,22 +856,17 @@ button:focus-visible {
   padding: 0 8px;
 }
 
-/* Aviso in-app de atualização (M4): banner fixo no topo, sem bloquear o catálogo */
+/* Faixa inline do banner de atualização no topo do .app-shell (linha 1 do
+   grid, spanning todas as colunas): nunca é position: fixed nem cobre o
+   título "Player" ou o catálogo. */
 .update-banner {
-  position: fixed;
-  top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 40;
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   gap: 16px;
-  max-width: min(720px, calc(100vw - 48px));
-  padding: 10px 14px;
-  border: 1px solid var(--accent-strong);
-  border-radius: 10px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--accent-strong);
   background: var(--bg-elevated);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
 }
 
 .update-banner-text {
@@ -874,18 +919,15 @@ button:focus-visible {
   transition: width 120ms ease;
 }
 
-/* Aviso discreto de falha na checagem de atualização: dispensável */
+/* Aviso discreto de falha na checagem de atualização: dispensável, faixa
+   inline na linha 1 do grid (mesma regra do banner). */
 .update-error {
-  position: fixed;
-  top: 12px;
-  right: 16px;
-  z-index: 40;
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border);
   background: var(--bg-elevated);
   font-size: 12px;
   color: var(--text-muted);

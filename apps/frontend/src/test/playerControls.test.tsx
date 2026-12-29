@@ -17,7 +17,7 @@ async function unlockAndPlay(overrides?: Parameters<typeof createMockBridge>[0])
   await user.click(row!);
   await user.click(screen.getByTestId('play-btn'));
   await waitFor(() => {
-    expect(screen.getByTestId('player-status')).toHaveTextContent('playing');
+    expect(screen.getByTestId('player-status')).toHaveTextContent('Reproduzindo');
   });
 }
 
@@ -113,14 +113,14 @@ describe('controles do player (M2)', () => {
     await user.click(screen.getByTestId('play-btn'));
 
     await waitFor(() => {
-      expect(screen.getByTestId('player-status')).toHaveTextContent('error');
+      expect(screen.getByTestId('player-status')).toHaveTextContent('Erro');
     });
     expect(screen.getByTestId('player-error-message')).toHaveTextContent('Stream indisponível');
     expect(screen.getByTestId('retry-btn')).toBeEnabled();
 
     await user.click(screen.getByTestId('retry-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('player-status')).toHaveTextContent('playing');
+      expect(screen.getByTestId('player-status')).toHaveTextContent('Reproduzindo');
     });
     expect(screen.queryByTestId('player-error-block')).not.toBeInTheDocument();
   });

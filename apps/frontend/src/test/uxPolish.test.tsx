@@ -1,0 +1,311 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EngineDiagnostics, MediaItem, PlayerState, PlayerStatus } from '@m3udeck/contracts';
+import { App } from '../App.js';
+import { createMockBridge } from '../api/mock.js';
+import { resetBridgeForTests } from '../api/bridge.js';
+import { PlayerPanel } from '../components/PlayerPanel.js';
+
+// O Vitest substitui imports .css por string vazia (css: false), então o
+// conteúdo bruto do stylesheet é lido via fs para as asserções de layout.
+// (import.meta.url não é file: URL no ambiente do Vitest; o cwd é apps/frontend.)
+const stylesRaw = readFileSync(resolve(process.cwd(), 'src/styles.css'), 'utf-8');
+
+const ITEM: MediaItem = {
+  id: 'movie-1',
+  sourceId: 'src-demo',
+  title: 'Silenciosa Fronteira',
+  streamUrl: 'https://stream.demo.local/movies/1.mp4',
+  category: 'movie',
+  groupTitle: 'Ação',
+  isFavorite: false,
+};
+
+const DIAGNOSTICS: EngineDiagnostics = {
+  available: true,
+  binaryPath: 'C:\\Tools\\mpv\\mpv.exe',
+  version: 'mpv 0.39.0',
+  errorMessage: null,
+};
+
+function makeState(overrides: Partial<PlayerState> = {}): PlayerState {
+  return {
+    status: 'playing',
+    currentItemId: ITEM.id,
+    currentTitle: ITEM.title,
+    positionSec: 0,
+    durationSec: 3600,
+    volume: 80,
+    muted: false,
+    tracks: [],
+    errorMessage: null,
+    engineBinaryPath: DIAGNOSTICS.binaryPath,
+    ...overrides,
+  };
+}
+
+function renderPanel(state: PlayerState, selected: MediaItem | null = ITEM) {
+  const bridge = createMockBridge({ engineAvailable: true });
+  render(
+    <PlayerPanel bridge={bridge} selected={selected} state={state} diagnostics={DIAGNOSTICS} onDiagnostics={vi.fn()} />,
+  );
+  return bridge;
+}
+
+/** Extrai o corpo de uma regra CSS do arquivo bruto (testes de layout). */
+function ruleBody(selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = stylesRaw.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
+  return match?.[1] ?? '';
+}
+
+beforeEach(() => {
+  resetBridgeForTests();
+});
+
+describe('rótulos PT-BR dos estados do player', () => {
+  const LABELS: Array<[PlayerStatus, string]> = [
+    ['idle', 'Pronto'],
+    ['loading', 'Carregando…'],
+    ['buffering', 'Bufferizando…'],
+    ['playing', 'Reproduzindo'],
+    ['paused', 'Pausado'],
+    ['ended', 'Finalizado'],
+    ['error', 'Erro'],
+    ['missing_binary', 'Motor não configurado'],
+  ];
+
+  it.each(LABELS)('status %s mostra o rótulo "%s"', (status, label) => {
+    renderPanel(makeState({ status, errorMessage: status === 'error' ? 'Falha' : null }));
+    expect(screen.getByTestId('player-status')).toHaveTextContent(label);
+  });
+
+  it('nenhum código cru (IDLE, PLAYING, …) aparece no selo de estado', () => {
+    renderPanel(makeState({ status: 'playing' }));
+    const badge = screen.getByTestId('player-status');
+    expect(badge.textContent).not.toMatch(
+      /IDLE|LOADING|PLAYING|PAUSED|BUFFERING|ENDED|ERROR|MISSING_BINARY/,
+    );
+  });
+});
+
+describe('barra de estado, selo Ao vivo e relógio', () => {
+  it('selo "Ao vivo" fica na mesma barra do selo de estado', () => {
+    renderPanel(makeState({ status: 'playing', durationSec: null, seekable: false }));
+    const bar = screen.getByTestId('player-status-bar');
+    expect(bar).toContainElement(screen.getByTestId('player-status'));
+    expect(bar).toContainElement(screen.getByTestId('player-live'));
+    expect(bar).toHaveAttribute('role', 'status');
+    expect(bar).toHaveAttribute('aria-live', 'polite');
+  });
+
+  it('relógio oculto sem mídia ativa (idle)', () => {
+    renderPanel(makeState({ status: 'idle' }));
+    expect(screen.queryByTestId('player-time')).not.toBeInTheDocument();
+  });
+
+  it('relógio oculto em live sem duração (!seekEnabled)', () => {
+    renderPanel(makeState({ status: 'playing', durationSec: null, seekable: false }));
+    expect(screen.queryByTestId('player-time')).not.toBeInTheDocument();
+  });
+
+  it('relógio visível com mídia ativa e duração', () => {
+    renderPanel(makeState({ status: 'playing', positionSec: 125 }));
+    expect(screen.getByTestId('player-time')).toHaveTextContent('2:05 / 1:00:00');
+  });
+});
+
+describe('viewport vazia', () => {
+  it('idle mostra o placeholder amigável dentro da caixa do player', () => {
+    renderPanel(makeState({ status: 'idle' }));
+    const placeholder = screen.getByTestId('viewport-placeholder');
+    expect(placeholder).toHaveTextContent(
+      'Selecione um item no catálogo — duplo clique ou Enter para reproduzir',
+    );
+    expect(screen.getByTestId('player-viewport')).toContainElement(placeholder);
+  });
+
+  it('error também mostra o placeholder', () => {
+    renderPanel(makeState({ status: 'error', errorMessage: 'Falha' }));
+    expect(screen.getByTestId('viewport-placeholder')).toBeInTheDocument();
+  });
+
+  it('com mídia tocando não há placeholder', () => {
+    renderPanel(makeState({ status: 'playing' }));
+    expect(screen.queryByTestId('viewport-placeholder')).not.toBeInTheDocument();
+  });
+});
+
+describe('controles sem overflow e estados desabilitados', () => {
+  it('a barra de controles agrupa Reproduzir/Pausar/Parar/Tela cheia', () => {
+    renderPanel(makeState({ status: 'playing' }));
+    const controls = screen.getByTestId('player-controls');
+    for (const testid of ['play-btn', 'pause-btn', 'stop-btn', 'fullscreen-btn']) {
+      expect(controls).toContainElement(screen.getByTestId(testid));
+    }
+    expect(screen.getByTestId('play-btn')).toHaveTextContent('Reproduzir');
+    expect(screen.getByTestId('pause-btn')).toHaveTextContent('Pausar');
+    expect(screen.getByTestId('stop-btn')).toHaveTextContent('Parar');
+    expect(screen.getByTestId('fullscreen-btn')).toHaveTextContent('Tela cheia');
+  });
+
+  it('botões dos controles não quebram linha nem cortam rótulo (CSS nowrap)', () => {
+    expect(ruleBody('.player-controls')).toMatch(/flex-wrap:\s*wrap/);
+    expect(ruleBody('.player-controls button')).toMatch(/white-space:\s*nowrap/);
+    expect(ruleBody('.player-controls button')).toMatch(/min-width:\s*max-content/);
+  });
+
+  it('Reproduzir e Tela cheia desabilitados quando o motor falta', () => {
+    const bridge = createMockBridge({ engineAvailable: false });
+    render(
+      <PlayerPanel
+        bridge={bridge}
+        selected={ITEM}
+        state={makeState({ status: 'missing_binary' })}
+        diagnostics={{ ...DIAGNOSTICS, available: false, binaryPath: null, version: null }}
+        onDiagnostics={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('play-btn')).toBeDisabled();
+    expect(screen.getByTestId('fullscreen-btn')).toBeDisabled();
+  });
+
+  it('Tela cheia desabilitada sem mídia ativa (idle)', () => {
+    renderPanel(makeState({ status: 'idle' }));
+    expect(screen.getByTestId('fullscreen-btn')).toBeDisabled();
+  });
+});
+
+describe('erros próximos da ação', () => {
+  it('falha ao clicar Reproduzir mostra o erro logo abaixo dos controles', async () => {
+    const user = userEvent.setup();
+    const bridge = createMockBridge({ engineAvailable: true });
+    // O mock real emite estado de erro; aqui a promise rejeita como no backend
+    // quando o play falha, exercitando o erro de ação junto dos controles.
+    vi.spyOn(bridge.player, 'play').mockRejectedValue(new Error('Stream caiu ao abrir'));
+    window.iptvApi = bridge;
+    render(<App />);
+
+    const [row] = await screen.findAllByTestId('catalog-row');
+    await user.click(row!);
+    await user.click(screen.getByTestId('play-btn'));
+
+    const error = await screen.findByTestId('player-action-error');
+    expect(error).toHaveTextContent('Stream caiu ao abrir');
+    // O erro fica depois da barra de controles (próximo da ação, não no rodapé).
+    const controls = screen.getByTestId('player-controls');
+    expect(
+      controls.compareDocumentPosition(error) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('volume recusado pelo motor mostra feedback junto dos controles', async () => {
+    const bridge = createMockBridge({ engineAvailable: true });
+    vi.spyOn(bridge.player, 'setVolume').mockRejectedValue(new Error('Motor recusou o volume'));
+    render(<PlayerPanel bridge={bridge} selected={ITEM} state={makeState()} diagnostics={DIAGNOSTICS} onDiagnostics={vi.fn()} />);
+
+    const slider = screen.getByTestId('volume-slider');
+    fireEvent.change(slider, { target: { value: '40' } });
+    fireEvent.pointerUp(slider);
+
+    const error = await screen.findByTestId('player-action-error');
+    expect(error).toHaveTextContent('Motor recusou o volume');
+  });
+});
+
+describe('volume com controle local durante o arraste', () => {
+  it('só chama setVolume no commit (release), não a cada pixel', () => {
+    const bridge = createMockBridge({ engineAvailable: true });
+    const spy = vi.spyOn(bridge.player, 'setVolume');
+    render(<PlayerPanel bridge={bridge} selected={ITEM} state={makeState()} diagnostics={DIAGNOSTICS} onDiagnostics={vi.fn()} />);
+
+    const slider = screen.getByTestId('volume-slider');
+    fireEvent.change(slider, { target: { value: '30' } });
+    fireEvent.change(slider, { target: { value: '55' } });
+    expect(spy).not.toHaveBeenCalled();
+    expect(slider).toHaveValue('55');
+
+    fireEvent.pointerUp(slider);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith(55);
+  });
+});
+
+describe('fluxo mpv limpo', () => {
+  it('aviso traz link externo seguro para builds oficiais do Windows', async () => {
+    window.iptvApi = createMockBridge({ engineAvailable: false });
+    render(<App />);
+    await screen.findByTestId('missing-binary-warning');
+    const link = screen.getByTestId('mpv-download-link');
+    expect(link).toHaveAttribute('href', 'https://mpv.io/installation');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link.getAttribute('rel')).toContain('noopener');
+    expect(link.getAttribute('rel')).toContain('noreferrer');
+  });
+
+  it('escolher mpv.exe já re-diagnostica; "Verificar novamente" é secundário', async () => {
+    const user = userEvent.setup();
+    window.iptvApi = createMockBridge({ engineAvailable: false });
+    render(<App />);
+    await screen.findByTestId('missing-binary-warning');
+
+    // Sem passo redundante de confirmação: o aviso não traz botão "Confirmar".
+    expect(screen.queryByRole('button', { name: /confirmar/i })).not.toBeInTheDocument();
+    const reDiagnose = screen.getByTestId('re-diagnose-btn');
+    expect(reDiagnose).toHaveClass('secondary');
+
+    await user.click(screen.getByTestId('pick-binary-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('missing-binary-warning')).not.toBeInTheDocument();
+    });
+  });
+
+  it('diagnóstico não repete o motivo já visível no aviso', async () => {
+    window.iptvApi = createMockBridge({ engineAvailable: false });
+    render(<App />);
+    await screen.findByTestId('missing-binary-warning');
+    const diag = screen.getByTestId('diagnostics-info');
+    expect(diag).toHaveTextContent('Nenhum caminho configurado.');
+    expect(diag.textContent).not.toMatch(/não encontrado/);
+  });
+
+  it('botão "Escolher mpv.exe…" não quebra em duas linhas (CSS nowrap)', () => {
+    expect(ruleBody('.player-warning-actions button')).toMatch(/white-space:\s*nowrap/);
+    expect(ruleBody('.player-warning-actions button')).toMatch(/min-width:\s*max-content/);
+  });
+});
+
+describe('banner de atualização inline', () => {
+  it('banner e erro de update não usam position: fixed', () => {
+    expect(ruleBody('.update-banner')).not.toMatch(/position:\s*fixed/);
+    expect(ruleBody('.update-error')).not.toMatch(/position:\s*fixed/);
+    // Faixa inline na linha 1 do grid do .app-shell, cobrindo todas as colunas.
+    expect(ruleBody('.update-banner')).toMatch(/grid-column:\s*1\s*\/\s*-1/);
+    expect(ruleBody('.update-error')).toMatch(/grid-column:\s*1\s*\/\s*-1/);
+    expect(ruleBody('.app-shell')).toMatch(/grid-template-rows:\s*auto\s+1fr/);
+  });
+
+  it('banner renderiza como primeira faixa do .app-shell', async () => {
+    window.iptvApi = createMockBridge({
+      engineAvailable: true,
+      updateAvailable: true,
+      updateVersion: '0.2.0',
+    });
+    render(<App />);
+    const banner = await screen.findByTestId('update-banner');
+    const shell = banner.parentElement;
+    expect(shell).not.toBeNull();
+    expect(shell!.className).toContain('app-shell');
+  });
+});
+
+describe('ajustes finos', () => {
+  it('linha selecionada usa faixa lateral de 3px sem deslocar conteúdo (box-shadow inset)', () => {
+    const selected = ruleBody('.item-row.selected');
+    expect(selected).toMatch(/box-shadow:\s*inset\s+3px/);
+    expect(selected).not.toMatch(/border-left/);
+  });
+});

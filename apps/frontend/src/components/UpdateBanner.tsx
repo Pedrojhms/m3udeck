@@ -2,10 +2,11 @@ import type { IptvBridgeApi } from '@m3udeck/contracts';
 import { useUpdate } from '../hooks/useUpdate.js';
 
 /**
- * Aviso in-app de atualização (M4): banner fixo no topo com versão, notas da
- * release e ação conforme o formato — NSIS instala com barra de progresso;
- * Portable abre a página da release. Falha de checagem vira aviso discreto
- * e dispensável. Não bloqueia o catálogo (posição fixa, só o banner clica).
+ * Aviso in-app de atualização (M4): faixa inline no topo do .app-shell (linha 1
+ * do grid, nunca position: fixed) com versão, notas da release e ação conforme
+ * o formato — NSIS instala com barra de progresso; Portable abre a página da
+ * release. Falha de checagem vira aviso discreto e dispensável. Não cobre o
+ * título "Player" nem bloqueia o catálogo.
  */
 export function UpdateBanner({ bridge }: { bridge: IptvBridgeApi }) {
   const { result, status, progressPercent, errorDismissed, install, openReleasePage, dismissError } =

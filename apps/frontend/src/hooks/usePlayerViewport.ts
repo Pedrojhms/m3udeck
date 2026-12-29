@@ -28,6 +28,11 @@ function sameBounds(a: PlayerViewportBounds, b: PlayerViewportBounds): boolean {
  * `missing_binary`): quando muda, as bounds são reenviadas mesmo idênticas,
  * pois o motor pode ter rejeitado o último envio sem que o retângulo mude.
  *
+ * `visible` (padrão `true`) é um override da região: falso (ex.: placeholder
+ * de estado vazio cobrindo a viewport) faz o motor esconder a janela nativa
+ * mesmo com retângulo válido. A mudança de visibilidade deve vir junto de uma
+ * mudança de `syncKey` para forçar o reenvio.
+ *
  * Erros do `setViewport` não marcam as bounds como enviadas: enquanto o motor
  * rejeita (ex.: `missing_binary`), a próxima medição ou mudança de `syncKey`
  * reenvia as mesmas bounds. Envios em voo não são duplicados: medições
@@ -37,6 +42,7 @@ export function usePlayerViewport(
   bridge: IptvBridgeApi,
   ref: RefObject<HTMLElement | null>,
   syncKey: string,
+  visible = true,
 ): void {
   // Guarda as últimas bounds CONFIRMADAS pelo motor para não repetir envios
   // idênticos (ResizeObserver dispara em qualquer mudança subpixel; o motor só
@@ -44,6 +50,10 @@ export function usePlayerViewport(
   const lastSentRef = useRef<PlayerViewportBounds | null>(null);
   const syncRef = useRef<(() => void) | null>(null);
   const prevSyncKeyRef = useRef(syncKey);
+  // Override de visibilidade da região (ex.: placeholder de estado vazio):
+  // lido dentro de sync() a cada medição, sem recriar o observer.
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
 
   useEffect(() => {
     const element = ref.current;
@@ -79,7 +89,7 @@ export function usePlayerViewport(
         y: rect.top,
         width: rect.width,
         height: rect.height,
-        visible: rect.width > 0 && rect.height > 0,
+        visible: visibleRef.current && rect.width > 0 && rect.height > 0,
       };
       const previous = lastSentRef.current;
       if (previous != null && sameBounds(previous, bounds)) {
