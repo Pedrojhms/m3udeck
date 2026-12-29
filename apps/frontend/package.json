@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Renderer React + Vite do IPTV Windows Player (catálogo virtualizado, playlists e casca do player)",
+  "description": "Renderer React + Vite do M3UDeck (catálogo virtualizado, playlists e casca do player)",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

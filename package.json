@@ -16,10 +16,13 @@
     "test:fe": "npm run build:contracts && npm run test --workspace=apps/frontend --if-present",
     "test": "npm run build:contracts && npm run test --workspaces --if-present",
     "build": "npm run build:contracts && npm run build --workspaces --if-present",
-    "dev": "node scripts/dev.mjs"
+    "dev": "node scripts/dev.mjs",
+    "fetch-mpv": "node scripts/release/fetch-mpv.mjs",
+    "stage-app": "node scripts/release/stage-app.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "electron-builder": "^26.18.0",
     "eslint": "^10.17.0",
     "globals": "^17.15.1",
     "typescript": "^6.0.3",

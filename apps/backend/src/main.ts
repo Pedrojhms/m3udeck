@@ -1,4 +1,5 @@
 import { app, BrowserWindow } from 'electron';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { IPC_CHANNELS } from '@m3udeck/contracts';
@@ -12,6 +13,24 @@ import { SyncService } from './sync.js';
 import { ElectronViewportHost } from './viewport-host.js';
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+
+// Rebranding público (M4): nome do app M3UDeck. userData é fixado em
+// %APPDATA%\M3UDeck para ser compartilhado entre NSIS e Portable
+// (pré-lançamento: sem migração de dados legados). Precisa rodar antes de
+// qualquer leitura de userData (createServices resolve o diretório do store).
+app.setName('M3UDeck');
+app.setPath('userData', path.join(app.getPath('appData'), 'M3UDeck'));
+
+/** Ícone da janela: dev usa o repo; empacotado usa resources/icons via extraResources. */
+function resolveWindowIcon(): string | undefined {
+  const candidates = app.isPackaged
+    ? [path.join(process.resourcesPath, 'icons', 'icon.png')]
+    : [path.resolve(moduleDir, '..', '..', '..', 'resources', 'icons', 'icon.png')];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
 
 function resolveStoreDir(): string {
   return path.join(app.getPath('userData'), 'iptv-data');
@@ -72,7 +91,8 @@ async function createWindow(services: IpcDependencies): Promise<BrowserWindow> {
     height: 800,
     minWidth: 940,
     minHeight: 600,
-    title: 'IPTV Windows Player',
+    title: 'M3UDeck',
+    icon: resolveWindowIcon(),
     backgroundColor: '#101418',
     webPreferences: {
       preload: path.join(moduleDir, 'preload.cjs'),
@@ -90,7 +110,11 @@ async function createWindow(services: IpcDependencies): Promise<BrowserWindow> {
   if (devServerUrl !== undefined && devServerUrl.length > 0) {
     await win.loadURL(devServerUrl);
   } else {
-    const frontendIndex = path.resolve(moduleDir, '..', '..', 'frontend', 'dist', 'index.html');
+    // Empacotado: o staging (scripts/release/stage-app.mjs) coloca o renderer
+    // em <app>/renderer/; em dev, o build do Vite fica em apps/frontend/dist.
+    const frontendIndex = app.isPackaged
+      ? path.join(app.getAppPath(), 'renderer', 'index.html')
+      : path.resolve(moduleDir, '..', '..', 'frontend', 'dist', 'index.html');
     await win.loadFile(frontendIndex).catch(() => {
       // Frontend ainda não buildado: mantém a janela com página em branco.
     });

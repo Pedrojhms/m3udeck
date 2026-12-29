@@ -16,11 +16,15 @@ directories:
 files:
   - package.json
   - dist/**
+  - renderer/**
 extraResources:
   - from: resources/bin/mpv/
     to: mpv/
+  - from: resources/icons/
+    to: icons/
 win:
   icon: resources/icons/icon.ico
+  compression: normal
   target:
     - target: nsis
       arch: x64
@@ -29,12 +33,10 @@ win:
 nsis:
   oneClick: false
   perMachine: false
-  requestExecutionLevel: user
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   artifactName: M3UDeck-Setup-${version}.exe
 portable:
-  compression: normal
   requestExecutionLevel: user
   artifactName: M3UDeck-Portable-${version}.exe
 publish:
