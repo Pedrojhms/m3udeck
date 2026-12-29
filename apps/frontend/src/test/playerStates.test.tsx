@@ -42,7 +42,17 @@ function makeState(overrides: Partial<PlayerState> = {}): PlayerState {
 function renderPanel(state: PlayerState, selected: MediaItem | null = ITEM) {
   const bridge = createMockBridge({ engineAvailable: true });
   render(
-    <PlayerPanel bridge={bridge} selected={selected} state={state} diagnostics={DIAGNOSTICS} onDiagnostics={vi.fn()} />,
+    <PlayerPanel
+      bridge={bridge}
+      selected={selected}
+      state={state}
+      diagnostics={DIAGNOSTICS}
+      onDiagnostics={vi.fn()}
+      theater={false}
+      onToggleTheater={vi.fn()}
+      playSignal={null}
+      fullscreenToggleRef={{ current: null }}
+    />,
   );
   return bridge;
 }

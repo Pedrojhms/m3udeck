@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import type {
   EngineDiagnostics,
   IptvBridgeApi,
@@ -8,6 +8,7 @@ import type {
   PlayerState,
 } from '@m3udeck/contracts';
 import { usePlayerViewport } from '../hooks/usePlayerViewport.js';
+import { playRequestFor } from '../lib/playRequest.js';
 import { buildDiagnosticReport, deriveStreamErrorReason } from '../lib/streamError.js';
 
 /** Máximo de tentativas de reconexão ao vivo (espelha RECONNECT_MAX_ATTEMPTS do backend). */
@@ -19,6 +20,13 @@ interface PlayerPanelProps {
   state: PlayerState | null;
   diagnostics: EngineDiagnostics | null;
   onDiagnostics: (diagnostics: EngineDiagnostics) => void;
+  /** Modo Teatro: o vídeo ocupa a área principal (catálogo/sidebar recolhidos). */
+  theater: boolean;
+  onToggleTheater: () => void;
+  /** Sinal de reprodução em 1 ação (duplo clique/Enter/▶) disparado pelo App. */
+  playSignal: { item: MediaItem; nonce: number } | null;
+  /** O App registra aqui o toggle de tela cheia para o atalho global F. */
+  fullscreenToggleRef: RefObject<(() => void) | null>;
 }
 
 function formatSeconds(value: number): string {
@@ -52,7 +60,17 @@ function sourceLabel(source: NonNullable<EngineDiagnostics['source']>): string {
   }
 }
 
-export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostics }: PlayerPanelProps) {
+export function PlayerPanel({
+  bridge,
+  selected,
+  state,
+  diagnostics,
+  onDiagnostics,
+  theater,
+  onToggleTheater,
+  playSignal,
+  fullscreenToggleRef,
+}: PlayerPanelProps) {
   const [error, setError] = useState<string | null>(null);
   const [binaryPathInput, setBinaryPathInput] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -83,21 +101,7 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
     }
   };
 
-  const requestFor = useCallback((item: MediaItem): PlayMediaRequest => {
-    const request: PlayMediaRequest = {
-      itemId: item.id,
-      title: item.title,
-      streamUrl: item.streamUrl,
-      category: item.category,
-      headers: item.headers,
-    };
-    // Itens ao vivo não têm posição resumível: nunca enviar startPositionSec
-    // (o motor interpretaria um start em canal live como DVR incorreto).
-    if (item.category !== 'live' && item.lastPositionSec != null) {
-      request.startPositionSec = item.lastPositionSec;
-    }
-    return request;
-  }, []);
+  const requestFor = playRequestFor;
 
   const play = () => {
     if (!selected) return;
@@ -105,6 +109,24 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
     setLastRequest(request);
     void run(() => bridge.player.play(request));
   };
+
+  // Reprodução em 1 ação (duplo clique/Enter/▶ na linha): o App já selecionou
+  // o item e incrementou o nonce; aqui o play roda com o tratamento de erro
+  // padrão do painel. O nonce garante que repetições do mesmo item disparam.
+  useEffect(() => {
+    if (playSignal == null) return;
+    const request = playRequestFor(playSignal.item);
+    setLastRequest(request);
+    void run(() => bridge.player.play(request));
+  }, [playSignal]);
+
+  // Expõe o toggle de tela cheia ao App para o atalho global F.
+  useEffect(() => {
+    fullscreenToggleRef.current = toggleFullscreen;
+    return () => {
+      fullscreenToggleRef.current = null;
+    };
+  });
 
   const retry = () => {
     const request = lastRequest ?? (selected ? requestFor(selected) : null);
@@ -274,8 +296,21 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
   };
 
   return (
-    <aside className="player-panel" aria-label="Player">
-      <h2>Player</h2>
+    <aside className={`player-panel${theater ? ' theater' : ''}`} aria-label="Player">
+      <div className="player-header">
+        <h2>Player</h2>
+        <button
+          type="button"
+          className="theater-btn"
+          data-testid="theater-btn"
+          aria-pressed={theater}
+          aria-label={theater ? 'Sair do modo teatro' : 'Expandir para modo teatro'}
+          title="Modo teatro (T)"
+          onClick={onToggleTheater}
+        >
+          {theater ? 'Reduzir' : 'Expandir'}
+        </button>
+      </div>
 
       {/* Viewport dedicada: o motor nativo (mpv) é embutido nesta região via
           --wid; os bounds são sincronizados continuamente por setViewport. */}

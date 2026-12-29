@@ -12,6 +12,7 @@ interface CatalogListProps {
   selectedId: string | null;
   showSeriesMeta: boolean;
   onSelect: (item: MediaItem) => void;
+  onPlay: (item: MediaItem) => void;
   onToggleFavorite: (item: MediaItem) => void;
   hasMore: boolean;
   loadingMore: boolean;
@@ -30,6 +31,7 @@ export function CatalogList({
   selectedId,
   showSeriesMeta,
   onSelect,
+  onPlay,
   onToggleFavorite,
   hasMore,
   loadingMore,
@@ -77,6 +79,7 @@ export function CatalogList({
                 selected={item.id === selectedId}
                 showSeriesMeta={showSeriesMeta}
                 onSelect={onSelect}
+                onPlay={onPlay}
                 onToggleFavorite={onToggleFavorite}
               />
             </div>

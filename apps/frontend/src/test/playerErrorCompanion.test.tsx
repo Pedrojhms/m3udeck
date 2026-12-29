@@ -70,6 +70,10 @@ function renderPanel(
       state={state}
       diagnostics={diagnostics}
       onDiagnostics={vi.fn()}
+      theater={false}
+      onToggleTheater={vi.fn()}
+      playSignal={null}
+      fullscreenToggleRef={{ current: null }}
     />,
   );
   return bridge;
@@ -182,6 +186,10 @@ describe('motivo resumido no bloco de erro', () => {
         state={makeState({ status: 'error', errorMessage: 'Falha' })}
         diagnostics={DIAGNOSTICS}
         onDiagnostics={vi.fn()}
+        theater={false}
+        onToggleTheater={vi.fn()}
+        playSignal={null}
+        fullscreenToggleRef={{ current: null }}
       />,
     );
     await waitFor(() => {

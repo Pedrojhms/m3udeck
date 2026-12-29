@@ -90,9 +90,30 @@ button:focus-visible {
 
 .app-shell {
   display: grid;
-  grid-template-columns: 220px 1fr 320px;
+  /* Fallback estático; o App aplica gridTemplateColumns inline com a largura
+     persistida da coluna do player (220px sidebar | 1fr catálogo | divisor | player). */
+  grid-template-columns: 220px 1fr 6px 440px;
   height: 100%;
   overflow: hidden;
+}
+
+/* Modo Teatro: catálogo/sidebar recolhidos, o vídeo ocupa toda a área. */
+.app-shell.theater {
+  grid-template-columns: 1fr;
+}
+
+/* Divisor arrastável entre catálogo e player. */
+.resize-handle {
+  cursor: col-resize;
+  background: transparent;
+  border-left: 1px solid var(--border);
+  touch-action: none;
+  transition: background 120ms ease;
+}
+
+.resize-handle:hover,
+.resize-handle:focus-visible {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
 /* Sidebar */
@@ -261,6 +282,30 @@ button:focus-visible {
 .item-row.selected {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   border-left: 3px solid var(--accent);
+}
+
+/* Botão discreto de play (▶): visível em hover, foco ou seleção da linha. */
+.row-play-btn {
+  opacity: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 5px 7px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.item-row:hover .row-play-btn,
+.item-row.selected .row-play-btn,
+.item-row:focus-within .row-play-btn {
+  opacity: 1;
+}
+
+.row-play-btn:hover {
+  background: var(--bg-hover);
 }
 
 .item-logo {
@@ -487,6 +532,34 @@ button:focus-visible {
   flex-direction: column;
   gap: 14px;
   overflow-y: auto;
+  min-width: 0;
+}
+
+.player-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.theater-btn {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.theater-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.theater-btn[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .player-panel h2 {
@@ -607,6 +680,13 @@ button:focus-visible {
 .player-viewport.fullscreen {
   border: none;
   border-radius: 0;
+}
+
+/* Modo Teatro: o vídeo estica para ocupar a altura disponível do painel. */
+.player-panel.theater .player-viewport {
+  aspect-ratio: auto;
+  flex: 1 1 auto;
+  min-height: 320px;
 }
 
 /* Fluxo guiado de diagnóstico do binário */

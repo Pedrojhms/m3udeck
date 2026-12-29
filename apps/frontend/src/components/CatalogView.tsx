@@ -33,6 +33,8 @@ interface CatalogViewProps {
   sources: PlaylistSource[];
   selectedId: string | null;
   onSelect: (item: MediaItem) => void;
+  /** Reprodução em 1 ação (duplo clique/Enter/▶) repassada às linhas. */
+  onPlay: (item: MediaItem) => void;
 }
 
 const SECTION_TITLES: Record<CatalogSection, string> = {
@@ -58,7 +60,7 @@ function baseQueryFor(section: CatalogSection): CatalogQuery {
   }
 }
 
-export function CatalogView({ bridge, section, sources, selectedId, onSelect }: CatalogViewProps) {
+export function CatalogView({ bridge, section, sources, selectedId, onSelect, onPlay }: CatalogViewProps) {
   const [searchInput, setSearchInput] = useState('');
   const search = useDebouncedValue(searchInput, 250);
   const [groupTitle, setGroupTitle] = useState('');
@@ -289,6 +291,7 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect }: 
           selectedId={selectedId}
           showSeriesMeta={showSeriesMeta}
           onSelect={onSelect}
+          onPlay={onPlay}
           onToggleFavorite={toggleFavorite}
           hasMore={hasMore}
           loadingMore={loadingMore}
