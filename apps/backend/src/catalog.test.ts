@@ -159,3 +159,56 @@ describe('CatalogService', () => {
     expect(catalog.listGroups().find((g) => g.name === 'Esportes')).toBeUndefined();
   });
 });
+
+describe('filtro de grupo com não-ASCII (bug t_434ff571)', () => {
+  async function seedGroup(groupTitle: string, file: string, entries: string[]): Promise<void> {
+    const lines = ['#EXTM3U'];
+    for (const entry of entries) {
+      const [title, url] = entry.split('|') as [string, string];
+      lines.push(`#EXTINF:-1 group-title="${groupTitle}",${title}`, url);
+    }
+    writeFileSync(file, lines.join('\n'), 'utf8');
+    const source = makeSource(`s-${path.basename(file, '.m3u')}`, file);
+    store.saveSources([...store.loadSources(), source]);
+    await new SyncService(store).syncSource(source);
+  }
+
+  it('casa grupo não-ASCII em maiúsculas pelo nome exato', async () => {
+    await seedGroup(
+      'LANÇAMENTOS / LEGENDADOS ✅',
+      path.join(dir, 'lancamentos.m3u'),
+      ['Filme Um|https://stream.example/um.mp4', 'Filme Dois|https://stream.example/dois.mp4'],
+    );
+
+    const page = catalog.query({ category: 'movie', groupTitle: 'LANÇAMENTOS / LEGENDADOS ✅' });
+    expect(page.total).toBe(2);
+    expect(page.items.map((i) => i.title).sort()).toEqual(['Filme Dois', 'Filme Um']);
+    expect(page.items.every((i) => i.groupTitle === 'LANÇAMENTOS / LEGENDADOS ✅')).toBe(true);
+  });
+
+  it('mantém filtro case-insensitive para nomes ASCII', async () => {
+    await seedGroup(
+      'ESPORTES',
+      path.join(dir, 'esportes.m3u'),
+      ['Esporte Um|https://stream.example/esp.m3u8'],
+    );
+
+    expect(catalog.query({ groupTitle: 'esportes' }).total).toBe(1);
+    expect(catalog.query({ groupTitle: 'ESPORTES' }).total).toBe(1);
+  });
+
+  it("rótulo '(Sem grupo)' continua casando group_title vazio", async () => {
+    writeFileSync(
+      path.join(dir, 'sem-grupo.m3u'),
+      ['#EXTM3U', '#EXTINF:-1,Sem Grupo', 'https://stream.example/sg.m3u8'].join('\n'),
+      'utf8',
+    );
+    const source = makeSource('s-sem-grupo', path.join(dir, 'sem-grupo.m3u'));
+    store.saveSources([...store.loadSources(), source]);
+    await new SyncService(store).syncSource(source);
+
+    const page = catalog.query({ groupTitle: '(Sem grupo)' });
+    expect(page.total).toBe(1);
+    expect(page.items[0]!.title).toBe('Sem Grupo');
+  });
+});
