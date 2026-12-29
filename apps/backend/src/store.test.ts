@@ -1,16 +1,19 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MediaItem, PlaylistSource } from '@iptv/contracts';
-import { Store } from './store.js';
+import { Store, isSqliteAvailable } from './store.js';
 
 const dirs: string[] = [];
+const stores: Store[] = [];
 
 function makeStore(): Store {
   const dir = mkdtempSync(path.join(tmpdir(), 'iptv-store-'));
   dirs.push(dir);
-  return new Store(dir);
+  const store = new Store(dir);
+  stores.push(store);
+  return store;
 }
 
 function source(id: string): PlaylistSource {
@@ -41,6 +44,9 @@ function item(id: string, sourceId: string, title: string): MediaItem {
 }
 
 afterEach(() => {
+  while (stores.length > 0) {
+    stores.pop()?.close();
+  }
   while (dirs.length > 0) {
     const dir = dirs.pop();
     if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
@@ -51,9 +57,10 @@ describe('Store', () => {
   it('persiste e recarrega fontes', () => {
     const store = makeStore();
     store.saveSources([source('s1'), source('s2')]);
-    const reloaded = new Store(store.dir).loadSources();
-    expect(reloaded).toHaveLength(2);
-    expect(reloaded[0]!.id).toBe('s1');
+    const reloaded = new Store(store.dir);
+    stores.push(reloaded);
+    expect(reloaded.loadSources()).toHaveLength(2);
+    expect(reloaded.loadSources()[0]!.id).toBe('s1');
   });
 
   it('substitui itens de uma fonte sem afetar as outras', () => {
@@ -118,5 +125,107 @@ describe('Store', () => {
     // uma segunda gravação (mesmo vazia) não pode perder a primeira chave
     store.saveSettings({});
     expect(store.loadSettings().mpvBinaryPath).toBe('C:/tools/mpv.exe');
+  });
+
+  it('usa node:sqlite quando disponível (M3)', () => {
+    const store = makeStore();
+    expect(isSqliteAvailable()).toBe(true);
+    expect(existsSync(path.join(store.dir, 'catalog.sqlite'))).toBe(true);
+  });
+
+  it('beginSourceReplace + insertItemsBatch substituem a fonte em lotes', () => {
+    const store = makeStore();
+    store.replaceItemsForSource('s1', [item('a1', 's1', 'A1'), item('a2', 's1', 'A2')]);
+    store.beginSourceReplace('s1');
+    store.insertItemsBatch('s1', [item('b1', 's1', 'B1')]);
+    store.insertItemsBatch('s1', [item('b2', 's1', 'B2')]);
+    const items = store.loadItems().filter((i) => i.sourceId === 's1');
+    expect(items.map((i) => i.id).sort()).toEqual(['b1', 'b2']);
+    expect(store.countItemsForSource('s1')).toBe(2);
+  });
+
+  it('queryCatalog filtra, pagina e agrega grupos via SQL', () => {
+    const store = makeStore();
+    const items: MediaItem[] = [
+      { ...item('c1', 's1', 'Canal Um'), groupTitle: 'Notícias' },
+      { ...item('c2', 's1', 'Canal Dois'), groupTitle: 'Notícias' },
+      { ...item('m1', 's1', 'Filme A'), groupTitle: 'Filmes', category: 'movie' },
+      { ...item('n1', 's1', 'Sem Grupo'), groupTitle: '' },
+    ];
+    store.replaceItemsForSource('s1', items);
+
+    const noticias = store.queryCatalog({ groupTitle: 'notícias', limit: 10, offset: 0 });
+    expect(noticias.total).toBe(2);
+    expect(noticias.items.map((i) => i.title).sort()).toEqual(['Canal Dois', 'Canal Um']);
+
+    const page = store.queryCatalog({ limit: 2, offset: 2 });
+    expect(page.total).toBe(4);
+    expect(page.items).toHaveLength(2);
+
+    const search = store.queryCatalog({ search: 'filme a', limit: 10, offset: 0 });
+    expect(search.total).toBe(1);
+
+    const semGrupo = store.queryCatalog({ groupTitle: '(Sem grupo)', limit: 10, offset: 0 });
+    expect(semGrupo.total).toBe(1);
+    expect(semGrupo.items[0]!.title).toBe('Sem Grupo');
+
+    const groups = store.listGroupSummaries();
+    const nome = groups.find((g) => g.name === 'Notícias');
+    expect(nome?.count).toBe(2);
+    expect(groups.find((g) => g.name === '(Sem grupo)')?.count).toBe(1);
+  });
+
+  it('queryCatalog recentOnly ordena por histórico e mescla favoritos na página', () => {
+    const store = makeStore();
+    store.replaceItemsForSource('s1', [
+      item('r1', 's1', 'Um'),
+      item('r2', 's1', 'Dois'),
+      item('r3', 's1', 'Três'),
+    ]);
+    store.toggleFavorite('r2');
+    store.recordWatch('r1', '2026-12-27T10:00:00.000Z');
+    store.recordWatch('r3', '2026-12-28T10:00:00.000Z');
+
+    const recent = store.queryCatalog({
+      recentOnly: true,
+      limit: 10,
+      offset: 0,
+      favorites: store.loadFavorites(),
+      history: new Map(Object.entries(store.loadHistory())),
+    });
+    expect(recent.total).toBe(2);
+    expect(recent.items[0]!.id).toBe('r3');
+    expect(recent.items[0]!.lastWatchedAt).toBe('2026-12-28T10:00:00.000Z');
+    expect(recent.items[1]!.id).toBe('r1');
+
+    const favorites = store.queryCatalog({
+      favoritesOnly: true,
+      limit: 10,
+      offset: 0,
+      favorites: store.loadFavorites(),
+    });
+    expect(favorites.total).toBe(1);
+    expect(favorites.items[0]!.isFavorite).toBe(true);
+  });
+
+  it('migra catalog.ndjson legado uma única vez e o renomeia (.migrated)', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'iptv-store-mig-'));
+    dirs.push(dir);
+    const ndjson = path.join(dir, 'catalog.ndjson');
+    const lines = [item('a1', 's1', 'A1'), item('b1', 's1', 'B1')].map((i) => JSON.stringify(i));
+    lines.push('linha-corrompida{{{');
+    writeFileSync(ndjson, `${lines.join('\n')}\n`, 'utf8');
+
+    const store = new Store(dir);
+    stores.push(store);
+    const items = store.loadItems();
+    expect(items).toHaveLength(2); // linha corrompida ignorada, mesma tolerância do legado
+    expect(existsSync(ndjson)).toBe(false);
+    expect(existsSync(`${ndjson}.migrated`)).toBe(true);
+
+    // Idempotência: reabrir não migra de novo nem perde itens.
+    const reopened = new Store(dir);
+    stores.push(reopened);
+    expect(reopened.loadItems()).toHaveLength(2);
   });
 });

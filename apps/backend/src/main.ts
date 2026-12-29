@@ -7,7 +7,7 @@ import type { IpcDependencies } from './ipc.js';
 import { registerIpcHandlers } from './ipc.js';
 import { MpvPlayerEngine } from './player-engine.js';
 import { PlaylistService } from './playlists.js';
-import { Store } from './store.js';
+import { Store, isSqliteAvailable } from './store.js';
 import { SyncService } from './sync.js';
 import { ElectronViewportHost } from './viewport-host.js';
 
@@ -35,6 +35,13 @@ function resolveResourcesDirs(): string[] {
 let viewportHost: ElectronViewportHost | null = null;
 
 function createServices(): IpcDependencies {
+  // node:sqlite é o backend do catálogo (M3); sem ele, o Store cai no modo
+  // NDJSON legado com a mesma API (fallback documentado no handoff).
+  if (!isSqliteAvailable()) {
+    console.warn(
+      '[store] node:sqlite indisponível neste runtime — catálogo em modo NDJSON legado (fallback).',
+    );
+  }
   const store = new Store(resolveStoreDir());
   const sync = new SyncService(store);
   const playlists = new PlaylistService(store, sync);

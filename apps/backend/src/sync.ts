@@ -1,11 +1,23 @@
-import { readFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, rmSync } from 'node:fs';
+import path from 'node:path';
+import { once } from 'node:events';
+import type { Readable } from 'node:stream';
 import type { MediaItem, PlaylistSource, SyncPlaylistResult } from '@iptv/contracts';
 import { classifyEntry } from './parser/classify.js';
-import { parseExtendedM3u } from './parser/m3u.js';
+import type { ParsedEntry, StreamParseStats } from './parser/m3u.js';
+import { iterateExtendedM3u } from './parser/m3u.js';
 import { makeItemId } from './ids.js';
 import { Store } from './store.js';
 
-const REMOTE_TIMEOUT_MS = 30_000;
+/** Timeout POR CHUNK de download remoto (não global): cada chunk reinicia o timer. */
+const CHUNK_TIMEOUT_MS = 30_000;
+/** Tamanho do lote de inserção no SQLite (itens por transação). */
+const INSERT_BATCH_SIZE = 5_000;
+
+export interface SyncOptions {
+  /** Progresso opcional do download remoto (bytes recebidos até o momento). */
+  onProgress?: (receivedBytes: number) => void;
+}
 
 function validateRemoteLocation(location: string): void {
   let url: URL;
@@ -20,24 +32,29 @@ function validateRemoteLocation(location: string): void {
 }
 
 /**
- * Sincronização de fontes: download remoto HTTP/HTTPS (sem CORS, via Node)
- * ou leitura de arquivo local `.m3u`/`.m3u8`, com parse tolerante,
- * classificação e persistência do catálogo.
+ * Sincronização de fontes: download remoto HTTP/HTTPS em streaming para
+ * arquivo temporário (timeout por chunk, progresso opcional) ou leitura
+ * local em streaming, parse assíncrono por linhas, classificação e inserção
+ * em lotes no SQLite — nada de `fetch().text()`/`readFileSync` do arquivo
+ * inteiro (playlists de 300+ MB estourariam a string do V8 e a heap).
  */
 export class SyncService {
   constructor(private readonly store: Store) {}
 
-  async syncSource(source: PlaylistSource): Promise<SyncPlaylistResult> {
+  async syncSource(source: PlaylistSource, options: SyncOptions = {}): Promise<SyncPlaylistResult> {
     const startedAt = Date.now();
     try {
-      const text =
-        source.kind === 'url'
-          ? await this.fetchRemote(source.location)
-          : this.readLocal(source.location);
-
-      const parsed = parseExtendedM3u(text, {
-        allowLocalPaths: source.kind === 'file',
-      });
+      let tempFile: string | null = null;
+      let stream: Readable;
+      if (source.kind === 'url') {
+        tempFile = await this.downloadToTempFile(source.location, options);
+        stream = createReadStream(tempFile, { encoding: 'utf8' });
+      } else {
+        if (source.location.startsWith('-')) {
+          throw new Error(`Caminho local inválido: ${source.location}`);
+        }
+        stream = createReadStream(source.location, { encoding: 'utf8' });
+      }
 
       const favorites = this.store.loadFavorites();
       const history = this.store.loadHistory();
@@ -46,55 +63,92 @@ export class SyncService {
       // no mesmo M3U não geram itens duplicados nem contaminam parsedCount/itemCount.
       const seenIds = new Set<string>();
       let duplicatesCount = 0;
-      const items: MediaItem[] = [];
-      for (const entry of parsed.entries) {
-        const id = makeItemId(source.id, entry.streamUrl, entry.title);
-        if (seenIds.has(id)) {
-          duplicatesCount += 1;
-          continue;
-        }
-        seenIds.add(id);
-        const classification = classifyEntry(entry, source.categoryHint);
-        const historyRecord = history[id];
-        const item: MediaItem = {
-          id,
-          sourceId: source.id,
-          title: entry.title,
-          streamUrl: entry.streamUrl,
-          category: classification.category,
-          groupTitle: entry.groupTitle,
-          isFavorite: favorites.has(id),
-        };
-        if (entry.tvgId !== undefined) item.tvgId = entry.tvgId;
-        if (entry.tvgName !== undefined) item.tvgName = entry.tvgName;
-        if (entry.tvgLogo !== undefined) item.tvgLogo = entry.tvgLogo;
-        if (entry.headers !== undefined) item.headers = entry.headers;
-        if (classification.seriesMeta !== undefined) item.seriesMeta = classification.seriesMeta;
-        if (historyRecord !== undefined) {
-          item.lastWatchedAt = historyRecord.lastWatchedAt;
-          if (historyRecord.lastPositionSec !== undefined) {
-            item.lastPositionSec = historyRecord.lastPositionSec;
+      let warningsCount = 0;
+      let itemCount = 0;
+
+      this.store.beginSourceReplace(source.id);
+      let batch: MediaItem[] = [];
+      const gen = iterateExtendedM3u(stream, {
+        allowLocalPaths: source.kind === 'file',
+      });
+      try {
+        let stats: StreamParseStats | undefined;
+        for (;;) {
+          let next: IteratorResult<ParsedEntry, StreamParseStats>;
+          try {
+            next = await gen.next();
+          } catch (error) {
+            // Falha de I/O do stream local (ex.: arquivo inexistente): mensagem clara.
+            if (source.kind === 'file' && isNodeError(error, 'ENOENT')) {
+              throw new Error(`Falha ao ler arquivo local: ${source.location}`, { cause: error });
+            }
+            throw error;
+          }
+          if (next.done === true) {
+            stats = next.value;
+            break;
+          }
+          const entry: ParsedEntry = next.value;
+          const id = makeItemId(source.id, entry.streamUrl, entry.title);
+          if (seenIds.has(id)) {
+            duplicatesCount += 1;
+            continue;
+          }
+          seenIds.add(id);
+          const classification = classifyEntry(entry, source.categoryHint);
+          const historyRecord = history[id];
+          const item: MediaItem = {
+            id,
+            sourceId: source.id,
+            title: entry.title,
+            streamUrl: entry.streamUrl,
+            category: classification.category,
+            groupTitle: entry.groupTitle,
+            isFavorite: favorites.has(id),
+          };
+          if (entry.tvgId !== undefined) item.tvgId = entry.tvgId;
+          if (entry.tvgName !== undefined) item.tvgName = entry.tvgName;
+          if (entry.tvgLogo !== undefined) item.tvgLogo = entry.tvgLogo;
+          if (entry.headers !== undefined) item.headers = entry.headers;
+          if (classification.seriesMeta !== undefined) item.seriesMeta = classification.seriesMeta;
+          if (historyRecord !== undefined) {
+            item.lastWatchedAt = historyRecord.lastWatchedAt;
+            if (historyRecord.lastPositionSec !== undefined) {
+              item.lastPositionSec = historyRecord.lastPositionSec;
+            }
+          }
+          batch.push(item);
+          itemCount += 1;
+          if (batch.length >= INSERT_BATCH_SIZE) {
+            this.store.insertItemsBatch(source.id, batch);
+            batch = [];
           }
         }
-        items.push(item);
+        warningsCount = stats?.warningsCount ?? 0;
+        if (batch.length > 0) {
+          this.store.insertItemsBatch(source.id, batch);
+        }
+      } finally {
+        await gen.return({ warningsCount: 0 }).catch(() => undefined);
+        if (tempFile !== null) {
+          rmSync(tempFile, { force: true });
+        }
       }
-
-      this.store.replaceItemsForSource(source.id, items);
 
       const syncedAt = new Date().toISOString();
       this.patchSourceFields(source.id, {
         lastSyncedAt: syncedAt,
-        itemCount: items.length,
+        itemCount,
         lastError: null,
       });
       source.lastSyncedAt = syncedAt;
-      source.itemCount = items.length;
+      source.itemCount = itemCount;
       source.lastError = null;
 
       return {
         source,
-        parsedCount: items.length,
-        warningsCount: parsed.warningsCount + duplicatesCount,
+        parsedCount: itemCount,
+        warningsCount: warningsCount + duplicatesCount,
         durationMs: Date.now() - startedAt,
       };
     } catch (error) {
@@ -125,28 +179,88 @@ export class SyncService {
     this.store.saveSources(sources);
   }
 
-  private async fetchRemote(location: string): Promise<string> {
+  /**
+   * Download remoto em streaming para arquivo temporário: `for await` sobre
+   * `response.body` com timeout POR chunk (cada chunk reinicia o timer) e
+   * progresso opcional. Devolve o caminho do arquivo baixado.
+   */
+  private async downloadToTempFile(
+    location: string,
+    options: SyncOptions,
+  ): Promise<string> {
     validateRemoteLocation(location);
-    const response = await fetch(location, {
-      redirect: 'follow',
-      signal: AbortSignal.timeout(REMOTE_TIMEOUT_MS),
-      headers: { 'user-agent': 'iptv-windows-player/0.1' },
-    });
-    if (!response.ok) {
-      throw new Error(`Falha no download (${response.status} ${response.statusText}): ${location}`);
+    const controller = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    const armChunkTimer = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(), CHUNK_TIMEOUT_MS);
+    };
+    armChunkTimer();
+
+    const tempFile = path.join(
+      this.store.dir,
+      `download.${process.pid}.${Date.now()}.tmp`,
+    );
+    let receivedBytes = 0;
+    try {
+      const response = await fetch(location, {
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: { 'user-agent': 'iptv-windows-player/0.1' },
+      });
+      if (!response.ok) {
+        throw new Error(`Falha no download (${response.status} ${response.statusText}): ${location}`);
+      }
+      const out = createWriteStream(tempFile);
+      try {
+        if (response.body !== null) {
+          // `response.body` é ReadableStream (web) — async-iterável em runtime,
+          // mas sem a tipagem do node Readable.
+          const body = response.body as unknown as AsyncIterable<Uint8Array>;
+          for await (const chunk of body) {
+            receivedBytes += chunk.byteLength;
+            options.onProgress?.(receivedBytes);
+            armChunkTimer();
+            if (!out.write(chunk)) await once(out, 'drain');
+          }
+        }
+        out.end();
+        await once(out, 'finish');
+      } catch (error) {
+        out.destroy();
+        throw this.wrapChunkTimeout(error, location);
+      }
+      return tempFile;
+    } catch (error) {
+      throw this.wrapChunkTimeout(error, location);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
-    return response.text();
   }
 
-  private readLocal(location: string): string {
-    if (location.startsWith('-')) {
-      throw new Error(`Caminho local inválido: ${location}`);
+  private wrapChunkTimeout(error: unknown, location: string): Error {
+    if (isAbortError(error)) {
+      return new Error(
+        `Timeout de ${CHUNK_TIMEOUT_MS}ms aguardando dados de ${location}`,
+        { cause: error },
+      );
     }
-    try {
-      return readFileSync(location, 'utf8');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Falha ao ler arquivo local ${location}: ${message}`, { cause: error });
-    }
+    return error instanceof Error ? error : new Error(String(error));
   }
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === 'AbortError' || /abort/i.test(error.message))
+  );
+}
+
+function isNodeError(error: unknown, code: string): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === code
+  );
 }
