@@ -1,7 +1,7 @@
 // Preload (sandboxed): compilado para CommonJS (.cjs) pelo tsconfig NodeNext.
 // Constants espelham `@iptv/contracts` (src/ipc.ts); a equivalência é verificada
 // pelo teste `ipc-constants.test.ts` para evitar divergência Main↔Preload.
-import type { IptvBridgeApi, PlayerState } from '@iptv/contracts';
+import type { IptvBridgeApi, PlayerState, PlaylistSyncProgress } from '@iptv/contracts';
 import { contextBridge, ipcRenderer } from 'electron';
 
 const IPTV_API_GLOBAL_KEY = 'iptvApi';
@@ -30,6 +30,7 @@ const IPC_CHANNELS = {
   PLAYER_SET_VIEWPORT: 'iptv:player:set-viewport',
   PLAYER_GET_STATE: 'iptv:player:get-state',
   PLAYER_STATE_CHANGED: 'iptv:player:state-changed',
+  PLAYLIST_SYNC_PROGRESS: 'iptv:playlist:sync-progress',
 } as const;
 
 const api: IptvBridgeApi = {
@@ -41,6 +42,18 @@ const api: IptvBridgeApi = {
     removeSource: (sourceId) => ipcRenderer.invoke(IPC_CHANNELS.PLAYLIST_REMOVE_SOURCE, sourceId),
     syncSource: (sourceId) => ipcRenderer.invoke(IPC_CHANNELS.PLAYLIST_SYNC_SOURCE, sourceId),
     pickLocalFile: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYLIST_PICK_LOCAL_FILE),
+    onSyncProgress: (listener) => {
+      const wrapped = (
+        _event: Electron.IpcRendererEvent,
+        progress: PlaylistSyncProgress,
+      ): void => {
+        listener(progress);
+      };
+      ipcRenderer.on(IPC_CHANNELS.PLAYLIST_SYNC_PROGRESS, wrapped);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.PLAYLIST_SYNC_PROGRESS, wrapped);
+      };
+    },
   },
   catalog: {
     query: (query) => ipcRenderer.invoke(IPC_CHANNELS.CATALOG_QUERY, query),

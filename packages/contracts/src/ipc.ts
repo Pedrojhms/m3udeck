@@ -5,6 +5,7 @@ import type {
   GroupSummary,
   MediaCategory,
   PlaylistSource,
+  PlaylistSyncProgress,
   SyncPlaylistResult,
   UpdatePlaylistSourceInput,
 } from './playlist.js';
@@ -46,6 +47,7 @@ export const IPC_CHANNELS = {
 
   // Events (Main -> Renderer)
   PLAYER_STATE_CHANGED: 'iptv:player:state-changed',
+  PLAYLIST_SYNC_PROGRESS: 'iptv:playlist:sync-progress',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
@@ -60,6 +62,14 @@ export interface IptvBridgeApi {
     removeSource(sourceId: string): Promise<void>;
     syncSource(sourceId: string): Promise<SyncPlaylistResult>;
     pickLocalFile(): Promise<string | null>;
+    /**
+     * Inscreve-se para receber o progresso do sync de playlists
+     * (`PLAYLIST_SYNC_PROGRESS`): fases `download`/`parse`/`persist` com bytes
+     * recebidos/totais e contagem de itens parseados ao vivo. Opcional —
+     * preloads antigos podem não expor; o renderer degrada graciosamente.
+     * Retorna a função que cancela a inscrição.
+     */
+    onSyncProgress?(listener: (progress: PlaylistSyncProgress) => void): () => void;
   };
   catalog: {
     query(query: CatalogQuery): Promise<CatalogPage>;

@@ -92,3 +92,16 @@ export interface SyncPlaylistResult {
   warningsCount: number;
   durationMs: number;
 }
+
+export type PlaylistSyncPhase = 'download' | 'parse' | 'persist';
+
+export interface PlaylistSyncProgress {
+  sourceId: string;
+  phase: PlaylistSyncPhase;
+  /** Bytes recebidos até o momento (fase `download`). */
+  receivedBytes?: number;
+  /** Total anunciado pelo servidor, quando conhecido (fase `download`). */
+  totalBytes?: number;
+  /** Itens parseados até o momento (fase `parse`). */
+  parsedCount?: number;
+}

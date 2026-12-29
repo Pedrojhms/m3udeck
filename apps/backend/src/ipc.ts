@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron';
+import { ipcMain, BrowserWindow } from 'electron';
 import { IPC_CHANNELS } from '@iptv/contracts';
 import type {
   CatalogQuery,
@@ -87,7 +87,17 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     playlists.removeSource(sourceId),
   );
   ipcMain.handle(IPC_CHANNELS.PLAYLIST_SYNC_SOURCE, (_event, sourceId: string) =>
-    playlists.syncSource(sourceId),
+    playlists.syncSource(sourceId, {
+      onProgress: (progress) => {
+        // O sync é disparado pela UI: o progresso é publicado para a janela
+        // focada (spec do card). Sem janela focada o evento é descartado —
+        // o resultado final chega via resolve do invoke.
+        BrowserWindow.getFocusedWindow()?.webContents.send(
+          IPC_CHANNELS.PLAYLIST_SYNC_PROGRESS,
+          progress,
+        );
+      },
+    }),
   );
   ipcMain.handle(IPC_CHANNELS.PLAYLIST_PICK_LOCAL_FILE, () => playlists.pickLocalFile());
 
