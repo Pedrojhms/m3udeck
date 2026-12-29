@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App.js';
 import { createMockBridge } from '../api/mock.js';
@@ -19,7 +20,9 @@ describe('sincronização de viewport (ResizeObserver → setViewport)', () => {
       expect(listener).toHaveBeenCalled();
     });
     // O setup de testes fixa getBoundingClientRect em 900×600 na origem.
-    expect(listener).toHaveBeenCalledWith({ x: 0, y: 0, width: 900, height: 600, visible: true });
+    // Sem mídia tocando (idle), a viewport vazia envia visible: false para o
+    // motor não cobrir o placeholder da caixa do player.
+    expect(listener).toHaveBeenCalledWith({ x: 0, y: 0, width: 900, height: 600, visible: false });
   });
 
   it('reenvia bounds novas quando a viewport muda de tamanho', async () => {
@@ -36,7 +39,27 @@ describe('sincronização de viewport (ResizeObserver → setViewport)', () => {
 
     triggerResizeObservers();
     await waitFor(() => {
-      expect(listener).toHaveBeenLastCalledWith({ x: 10, y: 20, width: 400, height: 225, visible: true });
+      // Still idle: viewport vazia mantém visible: false mesmo com retângulo novo.
+      expect(listener).toHaveBeenLastCalledWith({ x: 10, y: 20, width: 400, height: 225, visible: false });
+    });
+  });
+
+  it('envia visible=true quando há mídia tocando', async () => {
+    const listener = vi.fn();
+    window.iptvApi = createMockBridge({ engineAvailable: true, viewportListener: listener });
+    const user = userEvent.setup();
+    render(<App />);
+
+    const [row] = await screen.findAllByTestId('catalog-row');
+    await user.click(row!);
+    await user.click(screen.getByTestId('play-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('player-status')).toHaveTextContent('Reproduzindo');
+    });
+
+    // Mídia ativa: a janela nativa do mpv volta a ficar visível sobre a caixa.
+    await waitFor(() => {
+      expect(listener).toHaveBeenLastCalledWith({ x: 0, y: 0, width: 900, height: 600, visible: true });
     });
   });
 
@@ -118,7 +141,8 @@ describe('sincronização de viewport (ResizeObserver → setViewport)', () => {
     await waitFor(() => {
       expect(listener.mock.calls.length).toBeGreaterThan(callsBeforeClick);
     });
-    expect(listener).toHaveBeenLastCalledWith({ x: 0, y: 0, width: 900, height: 600, visible: true });
+    // Motor destravado mas nada tocando (idle): viewport vazia → visible: false.
+    expect(listener).toHaveBeenLastCalledWith({ x: 0, y: 0, width: 900, height: 600, visible: false });
 
     // Depois do reenvio, o dedupe volta a valer: resize sem mudança não repete.
     triggerResizeObservers();

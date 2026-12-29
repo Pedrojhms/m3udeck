@@ -16,7 +16,7 @@ describe('painel do player', () => {
     render(<App />);
 
     await screen.findByTestId('missing-binary-warning');
-    expect(screen.getByTestId('player-status')).toHaveTextContent('missing_binary');
+    expect(screen.getByTestId('player-status')).toHaveTextContent('Motor não configurado');
     expect(screen.getByTestId('stop-btn')).toBeDisabled();
 
     await user.click(screen.getByTestId('pick-binary-btn'));
@@ -24,7 +24,7 @@ describe('painel do player', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('missing-binary-warning')).not.toBeInTheDocument();
     });
-    expect(screen.getByTestId('player-status')).toHaveTextContent('idle');
+    expect(screen.getByTestId('player-status')).toHaveTextContent('Pronto');
   });
 
   it('controles play/pause/resume/stop, volume e mute ligados ao contrato', async () => {
@@ -43,18 +43,18 @@ describe('painel do player', () => {
 
     await user.click(screen.getByTestId('play-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('player-status')).toHaveTextContent('playing');
+      expect(screen.getByTestId('player-status')).toHaveTextContent('Reproduzindo');
     });
     expect(screen.getByTestId('stop-btn')).toBeEnabled();
 
     await user.click(screen.getByTestId('pause-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('player-status')).toHaveTextContent('paused');
+      expect(screen.getByTestId('player-status')).toHaveTextContent('Pausado');
     });
 
     await user.click(screen.getByTestId('pause-btn')); // Retomar
     await waitFor(() => {
-      expect(screen.getByTestId('player-status')).toHaveTextContent('playing');
+      expect(screen.getByTestId('player-status')).toHaveTextContent('Reproduzindo');
     });
 
     const volume = screen.getByTestId('volume-slider');
@@ -71,7 +71,7 @@ describe('painel do player', () => {
 
     await user.click(screen.getByTestId('stop-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('player-status')).toHaveTextContent('idle');
+      expect(screen.getByTestId('player-status')).toHaveTextContent('Pronto');
     });
     expect(screen.getByTestId('stop-btn')).toBeDisabled();
   });
@@ -81,10 +81,10 @@ describe('painel do player', () => {
     render(<App />);
 
     await screen.findByTestId('missing-binary-warning');
-    // O painel mostra o estado do diagnóstico (sem caminho configurado + motivo).
+    // O painel mostra o estado do diagnóstico (sem caminho configurado); o
+    // motivo já está no texto do aviso — sem repetição tripla.
     const diag = screen.getByTestId('diagnostics-info');
     expect(diag).toHaveTextContent('Nenhum caminho configurado.');
-    expect(diag).toHaveTextContent('Binário mpv.exe não encontrado.');
 
     // Re-diagnóstico sem mudança: o aviso continua.
     await user.click(screen.getByTestId('re-diagnose-btn'));
@@ -99,7 +99,7 @@ describe('painel do player', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('missing-binary-warning')).not.toBeInTheDocument();
     });
-    expect(screen.getByTestId('player-status')).toHaveTextContent('idle');
+    expect(screen.getByTestId('player-status')).toHaveTextContent('Pronto');
   });
 
   it('restore automático: setBinaryPath(null) limpa o override e reexecuta a descoberta', async () => {
@@ -170,6 +170,10 @@ describe('painel do player', () => {
       'C:\\Tools\\fake\\not-mpv.exe',
     );
     expect(screen.getByTestId('restore-auto-warning-btn')).toBeInTheDocument();
+    // O motivo estruturado do diagnóstico aparece só neste caso.
+    expect(screen.getByTestId('invalid-binary-message')).toHaveTextContent(
+      'O binário informado não é um executável mpv válido.',
+    );
 
     // Restaurar a detecção automática volta ao aviso de binário ausente.
     await user.click(screen.getByTestId('restore-auto-warning-btn'));

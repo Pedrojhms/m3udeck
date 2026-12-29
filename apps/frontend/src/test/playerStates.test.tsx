@@ -48,17 +48,18 @@ function renderPanel(state: PlayerState, selected: MediaItem | null = ITEM) {
 }
 
 describe('estados loading/buffering/error do player', () => {
-  it('status loading mostra o indicador Carregando…', () => {
+  it('status loading mostra o rótulo Carregando… na barra de estado', () => {
     renderPanel(makeState({ status: 'loading' }));
-    expect(screen.getByTestId('player-loading')).toHaveTextContent('Carregando…');
-    expect(screen.queryByTestId('player-buffering')).not.toBeInTheDocument();
+    expect(screen.getByTestId('player-status')).toHaveTextContent('Carregando…');
+    // A barra de estado anuncia mudanças via aria-live (a11y).
+    expect(screen.getByTestId('player-status-bar')).toHaveAttribute('aria-live', 'polite');
     expect(screen.queryByTestId('player-error-block')).not.toBeInTheDocument();
   });
 
-  it('status buffering mostra o indicador Bufferizando…', () => {
+  it('status buffering mostra o rótulo Bufferizando… na barra de estado', () => {
     renderPanel(makeState({ status: 'buffering' }));
-    expect(screen.getByTestId('player-buffering')).toHaveTextContent('Bufferizando…');
-    expect(screen.queryByTestId('player-loading')).not.toBeInTheDocument();
+    expect(screen.getByTestId('player-status')).toHaveTextContent('Bufferizando…');
+    expect(screen.getByTestId('player-status-bar')).toHaveAttribute('role', 'status');
   });
 
   it('status error mostra a mensagem e o retry reproduce o item selecionado', async () => {

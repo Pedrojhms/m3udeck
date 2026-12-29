@@ -6,12 +6,25 @@ import type {
   MediaTrack,
   PlayMediaRequest,
   PlayerState,
+  PlayerStatus,
 } from '@m3udeck/contracts';
 import { usePlayerViewport } from '../hooks/usePlayerViewport.js';
 import { buildDiagnosticReport, deriveStreamErrorReason } from '../lib/streamError.js';
 
 /** Máximo de tentativas de reconexão ao vivo (espelha RECONNECT_MAX_ATTEMPTS do backend). */
 const RECONNECT_MAX_ATTEMPTS = 3;
+
+/** Rótulos legíveis (PT-BR) dos estados do contrato — nunca exibir códigos crus. */
+const STATUS_LABELS: Record<PlayerStatus, string> = {
+  idle: 'Pronto',
+  loading: 'Carregando…',
+  buffering: 'Bufferizando…',
+  playing: 'Reproduzindo',
+  paused: 'Pausado',
+  ended: 'Finalizado',
+  error: 'Erro',
+  missing_binary: 'Motor não configurado',
+};
 
 interface PlayerPanelProps {
   bridge: IptvBridgeApi;
@@ -53,33 +66,62 @@ function sourceLabel(source: NonNullable<EngineDiagnostics['source']>): string {
 }
 
 export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostics }: PlayerPanelProps) {
-  const [error, setError] = useState<string | null>(null);
+  // Erros de ação (play/pause/seek/volume/tela cheia) aparecem junto dos
+  // controles; erros do fluxo do binário aparecem dentro do aviso guiado.
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [binaryError, setBinaryError] = useState<string | null>(null);
   const [binaryPathInput, setBinaryPathInput] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
   // Valor local do seek durante o arraste: evita que o slider brigue com o
   // positionSec vindo do estado até o usuário soltar (commit no release).
   const [seekDrag, setSeekDrag] = useState<number | null>(null);
+  // Valor local do volume durante o arraste: o motor só recebe o valor no
+  // commit (release/keyup/blur), sem bombardear o IPC a cada pixel.
+  const [volumeDrag, setVolumeDrag] = useState<number | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   // Última requisição de play em estrutura: o retry a repete.
   const [lastRequest, setLastRequest] = useState<PlayMediaRequest | null>(null);
 
   const missingBinary =
     (diagnostics != null && !diagnostics.available) || state?.status === 'missing_binary';
+  // Erro do fluxo do binário não sobrevive à troca de missingBinary: quando o
+  // aviso some (motor destravado), o erro antigo não reaparece na próxima
+  // abertura; enquanto o aviso existe, o erro fica visível junto da ação.
+  const prevMissingBinary = useRef(missingBinary);
+  useEffect(() => {
+    if (prevMissingBinary.current && !missingBinary) setBinaryError(null);
+    prevMissingBinary.current = missingBinary;
+  }, [missingBinary]);
   // O contrato (packages/contracts/src/player.ts) reporta o motivo estruturado
   // da verificação do binário: 'invalid_binary' quando o caminho configurado
   // existe mas não é um mpv válido. O aviso ramifica o texto por esse status.
   const invalidBinary = diagnostics?.status === 'invalid_binary';
 
+  const status = state?.status ?? 'idle';
+  const isPlaying = status === 'playing';
+  const isPaused = status === 'paused';
+  // `seekable` é a verdade do contrato; o fallback por duração cobre snapshots
+  // antigos (retrocompatibilidade). seekable === false → selo "Ao vivo".
+  const seekEnabled = state?.seekable ?? (state?.durationSec != null && state.durationSec > 0);
+  const mediaActive = status !== 'idle' && status !== 'missing_binary';
+  // Viewport vazia: sem mídia tocando, a caixa do player mostra o placeholder
+  // amigável e o motor recebe visible: false (a janela nativa não cobre o texto).
+  const viewportEmpty = status === 'idle' || status === 'missing_binary' || status === 'error';
   // A viewport força o reenvio das bounds quando o motor destrava/trava
   // (missing_binary): bounds rejeitadas não podem ficar presas no dedupe.
-  usePlayerViewport(bridge, viewportRef, missingBinary ? 'blocked' : 'ready');
+  usePlayerViewport(
+    bridge,
+    viewportRef,
+    missingBinary ? 'blocked' : viewportEmpty ? 'empty' : 'ready',
+    !viewportEmpty,
+  );
 
   const run = async (action: () => Promise<void>) => {
-    setError(null);
+    setActionError(null);
     try {
       await action();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setActionError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -114,24 +156,26 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
   };
 
   const chooseBinary = async () => {
-    setError(null);
+    setBinaryError(null);
     try {
       const path = await bridge.player.pickBinaryPath();
       if (path) {
+        // Escolher o mpv.exe já re-diagnostica: setBinaryPath devolve o
+        // diagnóstico completo, sem passo redundante de confirmação.
         const next = await bridge.player.setBinaryPath(path);
         onDiagnostics(next);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setBinaryError(err instanceof Error ? err.message : String(err));
     }
   };
 
   const reDiagnose = () => {
-    setError(null);
+    setBinaryError(null);
     bridge.player
       .getDiagnostics()
       .then(onDiagnostics)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
+      .catch((err: unknown) => setBinaryError(err instanceof Error ? err.message : String(err)));
   };
 
   const useManualPath = () => {
@@ -140,30 +184,30 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
     // Validação leve: o caminho deve apontar para o executável (terminado em
     // .exe) e não pode começar com "-" (evita argument injection no mpv).
     if (path.startsWith('-') || !path.toLowerCase().endsWith('.exe')) {
-      setError('Caminho inválido: informe o mpv.exe (terminado em .exe, sem iniciar com "-").');
+      setBinaryError('Caminho inválido: informe o mpv.exe (terminado em .exe, sem iniciar com "-").');
       return;
     }
-    setError(null);
+    setBinaryError(null);
     bridge.player
       .setBinaryPath(path)
       .then((next) => {
         onDiagnostics(next);
         setBinaryPathInput('');
       })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
+      .catch((err: unknown) => setBinaryError(err instanceof Error ? err.message : String(err)));
   };
 
   // Restore automático: setBinaryPath(null) limpa o override do usuário e
   // reexecuta a descoberta (configurada → empacotada → PATH).
   const restoreAuto = () => {
-    setError(null);
+    setBinaryError(null);
     bridge.player
       .setBinaryPath(null)
       .then((next) => {
         onDiagnostics(next);
         setBinaryPathInput('');
       })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
+      .catch((err: unknown) => setBinaryError(err instanceof Error ? err.message : String(err)));
   };
 
   // Commit do seek só no release do arraste (pointerup/keyup/blur): durante o
@@ -172,6 +216,12 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
   // posição antiga antes do novo snapshot chegar.
   const commitSeek = (value: number): void => {
     void run(() => bridge.player.seek(value)).then(() => setSeekDrag(null));
+  };
+
+  // Commit do volume no release do arraste: o motor só recebe o valor final,
+  // com feedback local se o motor recusar (erro junto dos controles).
+  const commitVolume = (value: number): void => {
+    void run(() => bridge.player.setVolume(value)).then(() => setVolumeDrag(null));
   };
 
   // Fullscreen: o contrato não expõe canal IPC dedicado, então a UI usa a
@@ -196,13 +246,6 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
     }
   };
 
-  const status = state?.status ?? 'idle';
-  const isPlaying = status === 'playing';
-  const isPaused = status === 'paused';
-  // `seekable` é a verdade do contrato; o fallback por duração cobre snapshots
-  // antigos (retrocompatibilidade). seekable === false → selo "Ao vivo".
-  const seekEnabled = state?.seekable ?? (state?.durationSec != null && state.durationSec > 0);
-  const mediaActive = status !== 'idle' && status !== 'missing_binary';
   // O slider absoluto só faz sentido com duração conhecida; ao vivo com DVR
   // (seekable sem duração) mantém apenas os saltos relativos ±10s. Em erro os
   // controles de seek ficam ocultos: a posição atual não é confiável até a
@@ -229,6 +272,15 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
   // e um VOD não deve piscar o selo com seekable falso momentâneo.
   const showLiveBadge =
     !seekEnabled && (status === 'playing' || status === 'paused' || status === 'buffering');
+  // Relógio oculto sem mídia ativa (idle/missing_binary/error) e em live sem
+  // duração (!seekEnabled): "0:00" parado não é informação útil.
+  const showClock =
+    status !== 'idle' &&
+    status !== 'missing_binary' &&
+    status !== 'error' &&
+    (seekEnabled || state?.durationSec != null);
+  // Tela cheia só com mídia ativa: sem nada tocando não há o que ampliar.
+  const canFullscreen = mediaActive && status !== 'error' && status !== 'ended';
   const audioTracks = (state?.tracks ?? []).filter((track) => track.type === 'audio');
   const subTracks = (state?.tracks ?? []).filter((track) => track.type === 'sub');
   const selectedAudioId = audioTracks.find((track) => track.selected)?.id ?? null;
@@ -278,13 +330,21 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
       <h2>Player</h2>
 
       {/* Viewport dedicada: o motor nativo (mpv) é embutido nesta região via
-          --wid; os bounds são sincronizados continuamente por setViewport. */}
+          --wid; os bounds são sincronizados continuamente por setViewport.
+          Sem mídia tocando, o placeholder amigável aparece dentro da caixa e
+          o motor recebe visible: false para não cobrir o texto. */}
       <div
         className={`player-viewport${isFullscreen ? ' fullscreen' : ''}`}
         data-testid="player-viewport"
         ref={viewportRef}
         aria-label="Viewport do player"
-      />
+      >
+        {viewportEmpty ? (
+          <p className="player-viewport-placeholder" data-testid="viewport-placeholder">
+            Selecione um item no catálogo — duplo clique ou Enter para reproduzir
+          </p>
+        ) : null}
+      </div>
 
       {missingBinary ? (
         <div className="player-warning" data-testid="missing-binary-warning" role="alert">
@@ -293,16 +353,26 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
               Binário configurado inválido:{' '}
               <code>{diagnostics?.configuredPath ?? diagnostics?.binaryPath ?? 'caminho informado'}</code>{' '}
               não é um executável <code>mpv</code> válido.
+              {diagnostics?.errorMessage != null ? <> Motivo: {diagnostics.errorMessage}</> : null}
             </p>
           ) : (
             <p>
-              Motor <code>mpv</code> não encontrado. Conclua o fluxo guiado para reproduzir:
+              Motor <code>mpv</code> não encontrado. Escolha o executável <code>mpv.exe</code> ou
+              informe o caminho manualmente — ao escolher, o motor é re-diagnosticado
+              automaticamente.
             </p>
           )}
-          <ol className="player-steps">
-            <li>Escolha o executável <code>mpv.exe</code> ou informe o caminho manualmente.</li>
-            <li>Confirme com <strong>Diagnosticar</strong> até o motor aparecer como disponível.</li>
-          </ol>
+          {invalidBinary ? null : (
+            <p className="player-warning-download">
+              Sem binário empacotado? Baixe o mpv oficial para Windows em{' '}
+              {/* URL como texto copiável (não link): o backend ainda não tem
+                  setWindowOpenHandler e uma janela nova herdaria o preload,
+                  expondo a bridge iptvApi à origem remota. Quando o
+                  tech-lead adicionar o handler (shell.openExternal só https:),
+                  este texto pode voltar a ser link clicável. */}
+              <code data-testid="mpv-download-url">https://mpv.io/installation</code>.
+            </p>
+          )}
           {diagnostics != null ? (
             <p className="player-diag" data-testid="diagnostics-info">
               {diagnostics.binaryPath != null ? (
@@ -314,15 +384,19 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
               )}
               {diagnostics.source != null ? <> · Origem: {sourceLabel(diagnostics.source)}</> : null}
               {diagnostics.version != null ? <> · Versão: {diagnostics.version}</> : null}
-              {diagnostics.errorMessage != null ? <> · {diagnostics.errorMessage}</> : null}
             </p>
           ) : null}
           <div className="player-warning-actions">
             <button type="button" data-testid="pick-binary-btn" onClick={() => void chooseBinary()}>
               Escolher mpv.exe…
             </button>
-            <button type="button" data-testid="re-diagnose-btn" onClick={reDiagnose}>
-              Diagnosticar
+            <button
+              type="button"
+              className="secondary"
+              data-testid="re-diagnose-btn"
+              onClick={reDiagnose}
+            >
+              Verificar novamente
             </button>
             {invalidBinary ? (
               <button type="button" data-testid="restore-auto-warning-btn" onClick={restoreAuto}>
@@ -330,6 +404,11 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
               </button>
             ) : null}
           </div>
+          {binaryError != null ? (
+            <p className="player-error player-binary-error" data-testid="player-binary-error" role="alert">
+              {binaryError}
+            </p>
+          ) : null}
           <div className="location-row">
             <input
               data-testid="binary-path-input"
@@ -362,36 +441,53 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
       </div>
 
       {diagnostics != null && diagnostics.configuredPath != null && !invalidBinary ? (
-        <div className="player-engine-source" data-testid="engine-source">
-          <span>
-            Binário: <code>{diagnostics.configuredPath}</code> (configurado pelo usuário)
-          </span>
-          <button type="button" data-testid="restore-auto-btn" onClick={restoreAuto}>
-            Restaurar detecção automática
-          </button>
-        </div>
+        <>
+          <div className="player-engine-source" data-testid="engine-source">
+            <span>
+              Binário: <code>{diagnostics.configuredPath}</code> (configurado pelo usuário)
+            </span>
+            <button type="button" data-testid="restore-auto-btn" onClick={restoreAuto}>
+              Restaurar detecção automática
+            </button>
+          </div>
+          {/* Erro do restore automático junto da ação: com o motor saudável o
+              aviso missing_binary não existe, então o erro não pode sumir. */}
+          {!missingBinary && binaryError != null ? (
+            <p
+              className="player-error player-binary-error"
+              data-testid="player-binary-error"
+              role="alert"
+            >
+              {binaryError}
+            </p>
+          ) : null}
+        </>
       ) : null}
 
-      <div className="player-status">
-        <span className={`player-status-badge status-${status}`} data-testid="player-status">
-          {status}
-        </span>
-        <span className="player-time">
-          {formatSeconds(state?.positionSec ?? 0)}
-          {state?.durationSec != null ? ` / ${formatSeconds(state.durationSec)}` : ''}
-        </span>
+      {/* Barra de estado: rótulo PT-BR + selo "Ao vivo" na região viva
+          (role=status/aria-live anuncia só as mudanças de estado). O relógio
+          fica FORA da região — o motor emite a cada segundo inteiro e
+          aria-atomic anunciaria "1:23 / 45:00" a cada tick. O wrapper flex
+          preserva a mesma linha visual. */}
+      <div className="player-status-row" data-testid="player-status-row">
+        <div className="player-status" data-testid="player-status-bar" role="status" aria-live="polite">
+          <span className={`player-status-badge status-${status}`} data-testid="player-status">
+            {STATUS_LABELS[status]}
+          </span>
+          {showLiveBadge ? (
+            <span className="player-live" data-testid="player-live">
+              Ao vivo
+            </span>
+          ) : null}
+        </div>
+        {showClock ? (
+          <span className="player-time" data-testid="player-time">
+            {formatSeconds(state?.positionSec ?? 0)}
+            {state?.durationSec != null ? ` / ${formatSeconds(state.durationSec)}` : ''}
+          </span>
+        ) : null}
       </div>
 
-      {status === 'loading' ? (
-        <p className="player-indicator" data-testid="player-loading" role="status">
-          Carregando…
-        </p>
-      ) : null}
-      {status === 'buffering' ? (
-        <p className="player-indicator" data-testid="player-buffering" role="status">
-          Bufferizando…
-        </p>
-      ) : null}
       {reconnecting ? (
         <p className="player-indicator player-reconnect" data-testid="player-reconnect" role="status">
           Reconectando… (tentativa {reconnectAttempt}/{RECONNECT_MAX_ATTEMPTS})
@@ -478,14 +574,14 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
           </button>
         </div>
       ) : null}
-      {showLiveBadge ? (
-        <span className="player-live" data-testid="player-live">
-          Ao vivo
-        </span>
-      ) : null}
 
-      <div className="player-controls">
-        <button type="button" data-testid="play-btn" disabled={!selected} onClick={play}>
+      <div className="player-controls" data-testid="player-controls">
+        <button
+          type="button"
+          data-testid="play-btn"
+          disabled={!selected || missingBinary}
+          onClick={play}
+        >
           Reproduzir
         </button>
         <button
@@ -507,6 +603,7 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
         <button
           type="button"
           data-testid="fullscreen-btn"
+          disabled={!canFullscreen}
           aria-pressed={isFullscreen}
           aria-label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
           onClick={toggleFullscreen}
@@ -514,6 +611,14 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
           {isFullscreen ? 'Sair' : 'Tela cheia'}
         </button>
       </div>
+
+      {/* Erros de ação (play/pause/seek/volume) ficam logo abaixo dos
+          controles — nunca no rodapé fora da tela. */}
+      {actionError != null ? (
+        <p className="player-error player-action-error" data-testid="player-action-error" role="alert">
+          {actionError}
+        </p>
+      ) : null}
 
       {audioTracks.length > 0 ? (
         <label className="field">
@@ -570,8 +675,17 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
             max={100}
             data-testid="volume-slider"
             aria-label="Volume"
-            value={state?.volume ?? 80}
-            onChange={(event) => void run(() => bridge.player.setVolume(Number(event.target.value)))}
+            value={volumeDrag ?? state?.volume ?? 80}
+            onChange={(event) => setVolumeDrag(Number(event.target.value))}
+            onPointerUp={() => {
+              if (volumeDrag != null) commitVolume(volumeDrag);
+            }}
+            onKeyUp={() => {
+              if (volumeDrag != null) commitVolume(volumeDrag);
+            }}
+            onBlur={() => {
+              if (volumeDrag != null) commitVolume(volumeDrag);
+            }}
           />
         </label>
         <label className="field checkbox-field">
@@ -585,12 +699,6 @@ export function PlayerPanel({ bridge, selected, state, diagnostics, onDiagnostic
           <span>Mudo</span>
         </label>
       </div>
-
-      {error ? (
-        <p className="player-error" role="alert">
-          {error}
-        </p>
-      ) : null}
     </aside>
   );
 }
