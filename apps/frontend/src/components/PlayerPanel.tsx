@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type {
   EngineDiagnostics,
   IptvBridgeApi,
@@ -92,14 +92,14 @@ export function PlayerPanel({
   // (missing_binary): bounds rejeitadas não podem ficar presas no dedupe.
   usePlayerViewport(bridge, viewportRef, missingBinary ? 'blocked' : 'ready');
 
-  const run = async (action: () => Promise<void>) => {
+  const run = useCallback(async (action: () => Promise<void>) => {
     setError(null);
     try {
       await action();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
-  };
+  }, []);
 
   const requestFor = playRequestFor;
 
@@ -118,7 +118,7 @@ export function PlayerPanel({
     const request = playRequestFor(playSignal.item);
     setLastRequest(request);
     void run(() => bridge.player.play(request));
-  }, [playSignal]);
+  }, [playSignal, bridge, run]);
 
   // Expõe o toggle de tela cheia ao App para o atalho global F.
   useEffect(() => {

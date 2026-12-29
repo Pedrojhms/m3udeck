@@ -31,8 +31,15 @@ export function ItemRow({ item, selected, showSeriesMeta, onSelect, onPlay, onTo
       tabIndex={0}
       aria-pressed={selected}
       onClick={() => onSelect(item)}
-      onDoubleClick={() => onPlay(item)}
+      onDoubleClick={(event) => {
+        // Só a própria linha: duplo clique nos botões internos (▶/☆) pertence a eles.
+        if (event.target !== event.currentTarget) return;
+        onPlay(item);
+      }}
       onKeyDown={(event) => {
+        // Enter/Espaço nos botões internos pertencem ao próprio botão
+        // (Enter na ☆ favorita em vez de tocar); a linha só reage ao foco próprio.
+        if (event.target !== event.currentTarget) return;
         if (event.key === 'Enter') {
           // Enter no item selecionado reproduz imediatamente (1 ação).
           event.preventDefault();

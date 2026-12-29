@@ -11,16 +11,6 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
 
-/**
- * Espaço/Enter em botão, link ou linha com role="button" pertencem ao próprio
- * elemento (ativação nativa/KeyboardEvent do row); o atalho global não deve
- * sequestrar essas teclas nesse contexto.
- */
-function isActivatableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return target.closest('button, a, [role="button"]') != null;
-}
-
 function mediaActive(state: PlayerState | null): boolean {
   return state != null && state.status !== 'idle' && state.status !== 'missing_binary';
 }
@@ -47,6 +37,11 @@ export interface PlayerShortcutActions {
  *
  * Nunca dispara com foco em input/textarea/select/editável (busca do catálogo,
  * input de caminho do mpv) nem com Ctrl/Cmd/Alt pressionados (atalhos nativos).
+ *
+ * O listener roda em fase de captura: com mídia ativa o Espaço é consumido
+ * antes da linha do catálogo (role="button") e dos botões da linha, que sem
+ * isso o tratariam como "selecionar" com stopPropagation — o fluxo teclado
+ * Enter (reproduz) → Espaço (pausa) precisa funcionar com o foco na linha.
  */
 export function usePlayerShortcuts(
   bridge: IptvBridgeApi,
@@ -71,8 +66,10 @@ export function usePlayerShortcuts(
       if (!mediaActive(state)) return;
 
       if (key === ' ' || key === 'Spacebar') {
-        if (isActivatableTarget(event.target)) return;
         event.preventDefault();
+        // stopPropagation impede que a linha/botão focado trate o Espaço como
+        // ativação própria (selecionar/tocar) enquanto a mídia está ativa.
+        event.stopPropagation();
         void (state != null && state.status === 'paused'
           ? bridge.player.resume()
           : bridge.player.pause());
@@ -95,13 +92,15 @@ export function usePlayerShortcuts(
         return;
       }
       if (key === 'ArrowUp' || key === 'ArrowDown') {
+        // Dentro da lista do catálogo as setas pertencem à rolagem pelo teclado.
+        if (event.target instanceof HTMLElement && event.target.closest('.catalog-scroll')) return;
         event.preventDefault();
         const current = state != null ? state.volume : 80;
         const delta = key === 'ArrowUp' ? VOLUME_STEP : -VOLUME_STEP;
         void bridge.player.setVolume(Math.min(100, Math.max(0, current + delta)));
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [bridge, state, actions]);
 }

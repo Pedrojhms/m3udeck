@@ -9,7 +9,7 @@ import { Sidebar, type Section } from './components/Sidebar.js';
 import { UpdateBanner } from './components/UpdateBanner.js';
 import { usePlayerShortcuts } from './hooks/usePlayerShortcuts.js';
 import { usePlayerState } from './hooks/usePlayerState.js';
-import { usePlayerWidth } from './hooks/usePlayerWidth.js';
+import { usePlayerWidth, PLAYER_WIDTH_MIN, effectiveMaxWidth } from './hooks/usePlayerWidth.js';
 
 /** Sinal de reprodução em 1 ação: o PlayerPanel executa com tratamento de erro próprio. */
 interface PlaySignal {
@@ -123,36 +123,38 @@ export function App() {
       style={theater ? undefined : { gridTemplateColumns: `220px 1fr ${HANDLE_WIDTH}px ${width}px` }}
     >
       <UpdateBanner bridge={bridge} />
-      {theater ? null : (
-        <>
-          <Sidebar section={section} onSelect={setSection} />
-          <main className="app-main">
-            {showCatalog ? (
-              <CatalogView
-                key={catalogSection}
-                bridge={bridge}
-                section={catalogSection}
-                sources={sources}
-                selectedId={selected?.id ?? null}
-                onSelect={setSelected}
-                onPlay={handlePlay}
-              />
-            ) : (
-              <PlaylistsManager bridge={bridge} sources={sources} onChanged={refreshSources} />
-            )}
-          </main>
-          <div
-            className="resize-handle"
-            data-testid="resize-handle"
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Ajustar largura do player"
-            tabIndex={0}
-            onPointerDown={startResize}
-            onKeyDown={onSeparatorKeyDown}
+      {/* Modo Teatro oculta (não desmonta) sidebar/catálogo/divisor: busca,
+          filtro e scroll do catálogo são preservados ao sair do Teatro. */}
+      <Sidebar section={section} onSelect={setSection} hidden={theater} />
+      <main className="app-main" hidden={theater}>
+        {showCatalog ? (
+          <CatalogView
+            key={catalogSection}
+            bridge={bridge}
+            section={catalogSection}
+            sources={sources}
+            selectedId={selected?.id ?? null}
+            onSelect={setSelected}
+            onPlay={handlePlay}
           />
-        </>
-      )}
+        ) : (
+          <PlaylistsManager bridge={bridge} sources={sources} onChanged={refreshSources} />
+        )}
+      </main>
+      <div
+        className="resize-handle"
+        data-testid="resize-handle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Ajustar largura do player"
+        aria-valuemin={PLAYER_WIDTH_MIN}
+        aria-valuemax={effectiveMaxWidth()}
+        aria-valuenow={width}
+        tabIndex={theater ? -1 : 0}
+        hidden={theater}
+        onPointerDown={startResize}
+        onKeyDown={onSeparatorKeyDown}
+      />
       <PlayerPanel
         bridge={bridge}
         selected={selected}

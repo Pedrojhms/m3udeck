@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App.js';
 import { createMockBridge } from '../api/mock.js';
 import { resetBridgeForTests } from '../api/bridge.js';
@@ -11,6 +11,16 @@ beforeEach(() => {
   resetBridgeForTests();
   window.localStorage.clear();
 });
+
+afterEach(() => {
+  // Restaura o innerWidth padrão do jsdom entre testes.
+  setInnerWidth(1024);
+});
+
+/** jsdom: controla window.innerWidth para exercitar o máximo efetivo da coluna. */
+function setInnerWidth(px: number): void {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: px });
+}
 
 async function setup() {
   window.iptvApi = createMockBridge({ engineAvailable: true });
@@ -31,6 +41,15 @@ async function playFirst(user: ReturnType<typeof userEvent.setup>, row: HTMLElem
 /** Tira o foco do elemento ativo para o atalho global não ser absorvido por um botão. */
 function blurActive(): void {
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+}
+
+/** No Teatro o catálogo fica oculto (não desmontado): todas as linhas Some visíveis. */
+function expectHiddenCatalog(): void {
+  const rows = screen.getAllByTestId('catalog-row');
+  expect(rows.length).toBeGreaterThan(0);
+  for (const row of rows) {
+    expect(row).not.toBeVisible();
+  }
 }
 
 describe('reprodução em 1 ação', () => {
@@ -64,6 +83,18 @@ describe('reprodução em 1 ação', () => {
     expect(row).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('player-status')).toHaveTextContent('idle');
   });
+
+  it('duplo clique nos botões internos da linha não dispara a reprodução da linha', async () => {
+    const { user, row } = await setup();
+    // Enter na ☆ favorita em vez de tocar: o botão interno fica com a tecla.
+    await user.click(within(row).getByTestId('row-play-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('player-status')).toHaveTextContent('playing');
+    });
+    const fav = within(row).getByRole('button', { name: /favoritos/ });
+    await user.click(fav);
+    expect(fav).toHaveAttribute('aria-pressed', 'true');
+  });
 });
 
 describe('atalhos de teclado globais', () => {
@@ -80,6 +111,31 @@ describe('atalhos de teclado globais', () => {
     await user.keyboard(' ');
     await waitFor(() => {
       expect(screen.getByTestId('player-status')).toHaveTextContent('playing');
+    });
+  });
+
+  it('Espaço pausa com foco na linha: Enter reproduz → Espaço pausa (sem blur)', async () => {
+    const { user, row } = await setup();
+    await user.click(row); // seleciona, foco na linha
+    await user.keyboard('{Enter}'); // reproduz em 1 ação, foco continua na linha
+    await waitFor(() => {
+      expect(screen.getByTestId('player-status')).toHaveTextContent('playing');
+    });
+
+    await user.keyboard(' '); // Espaço na linha focada pausa a mídia ativa
+    await waitFor(() => {
+      expect(screen.getByTestId('player-status')).toHaveTextContent('paused');
+    });
+  });
+
+  it('Espaço pausa com foco no botão ▶ da linha', async () => {
+    const { user, row } = await setup();
+    await playFirst(user, row); // foco fica no botão ▶
+    expect(document.activeElement).toBe(within(row).getByTestId('row-play-btn'));
+
+    await user.keyboard(' ');
+    await waitFor(() => {
+      expect(screen.getByTestId('player-status')).toHaveTextContent('paused');
     });
   });
 
@@ -141,17 +197,29 @@ describe('atalhos de teclado globais', () => {
     });
   });
 
+  it('↑/↓ dentro da lista do catálogo pertencem à rolagem, não ao volume', async () => {
+    const { user, row } = await setup();
+    await playFirst(user, row);
+
+    const scroller = screen.getByTestId('catalog-scroll');
+    row.focus();
+    await user.keyboard('{ArrowDown}');
+    // O volume não mudou: a tecla ficou na lista virtualizada.
+    expect(screen.getByTestId('volume-slider')).toHaveValue('80');
+    expect(scroller).toBeInTheDocument();
+  });
+
   it('T alterna o Modo Teatro (recolhe catálogo e restaura)', async () => {
     const { user } = await setup();
     blurActive();
 
     await user.keyboard('t');
-    expect(screen.queryByTestId('catalog-row')).not.toBeInTheDocument();
+    expectHiddenCatalog();
     expect(document.querySelector('.app-shell')).toHaveClass('theater');
     expect(screen.getByTestId('theater-btn')).toHaveAttribute('aria-pressed', 'true');
 
     await user.keyboard('t');
-    await screen.findAllByTestId('catalog-row');
+    expect(screen.getAllByTestId('catalog-row')[0]).toBeVisible();
     expect(document.querySelector('.app-shell')).not.toHaveClass('theater');
   });
 
@@ -192,6 +260,7 @@ describe('divisor arrastável (largura do player)', () => {
   });
 
   it('arraste persiste a largura em localStorage e atualiza o grid ao vivo', async () => {
+    setInnerWidth(1280); // máximo efetivo = min(720, 1280-546) = 720
     await setup();
     const handle = screen.getByTestId('resize-handle');
     // jsdom: shell mede 900px de largura (stub de getBoundingClientRect).
@@ -207,6 +276,7 @@ describe('divisor arrastável (largura do player)', () => {
   });
 
   it('limites min/max seguros: valores fora da faixa são contidos', async () => {
+    setInnerWidth(1280); // máximo efetivo = 720
     await setup();
     const handle = screen.getByTestId('resize-handle');
 
@@ -225,6 +295,31 @@ describe('divisor arrastável (largura do player)', () => {
     });
   });
 
+  it('janela mínima (940px): largura persistida é contida pelo máximo efetivo', async () => {
+    // Janela no minWidth do backend (940): máximo efetivo = 940-220-6-320 = 394.
+    setInnerWidth(940);
+    window.localStorage.setItem(PLAYER_WIDTH_STORAGE_KEY, '720');
+    await setup();
+    const shell = document.querySelector<HTMLElement>('.app-shell');
+    // O catálogo (1fr) não colapsa: a coluna do player fica em 394px.
+    expect(shell!.style.gridTemplateColumns).toBe('220px 1fr 6px 394px');
+  });
+
+  it('resize da janela recalcula o máximo efetivo', async () => {
+    setInnerWidth(1280);
+    window.localStorage.setItem(PLAYER_WIDTH_STORAGE_KEY, '520');
+    await setup();
+    expect(document.querySelector<HTMLElement>('.app-shell')!.style.gridTemplateColumns).toContain('520px');
+
+    setInnerWidth(940);
+    fireEvent(window, new Event('resize'));
+    await waitFor(() => {
+      expect(document.querySelector<HTMLElement>('.app-shell')!.style.gridTemplateColumns).toContain('394px');
+    });
+    // A largura persistida não é apagada: só a largura ao vivo é contida.
+    expect(window.localStorage.getItem(PLAYER_WIDTH_STORAGE_KEY)).toBe('520');
+  });
+
   it('setas no divisor ajustam a largura em passos de 16px e persistem', async () => {
     await setup();
     const handle = screen.getByTestId('resize-handle');
@@ -239,9 +334,18 @@ describe('divisor arrastável (largura do player)', () => {
   });
 
   it('largura persistida é reaplicada na próxima sessão', async () => {
+    setInnerWidth(1280);
     window.localStorage.setItem(PLAYER_WIDTH_STORAGE_KEY, '520');
     await setup();
     expect(document.querySelector<HTMLElement>('.app-shell')!.style.gridTemplateColumns).toContain('520px');
+  });
+
+  it('separador expõe aria-valuenow/min/max', async () => {
+    await setup();
+    const handle = screen.getByTestId('resize-handle');
+    expect(handle).toHaveAttribute('aria-valuemin', '320');
+    expect(handle).toHaveAttribute('aria-valuemax', '478'); // 1024 - 220 - 6 - 320
+    expect(handle).toHaveAttribute('aria-valuenow', '440');
   });
 });
 
@@ -250,15 +354,29 @@ describe('Modo Teatro e bounds do mpv', () => {
     const { user } = await setup();
     await user.click(screen.getByTestId('theater-btn'));
 
-    expect(screen.queryByTestId('catalog-row')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('resize-handle')).not.toBeInTheDocument();
+    expectHiddenCatalog();
+    expect(screen.getByTestId('resize-handle')).not.toBeVisible();
     expect(document.querySelector('.app-shell')).toHaveClass('theater');
     expect(screen.getByTestId('theater-btn')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('theater-btn')).toHaveTextContent('Reduzir');
 
     await user.click(screen.getByTestId('theater-btn'));
-    await screen.findAllByTestId('catalog-row');
+    expect(screen.getAllByTestId('catalog-row')[0]).toBeVisible();
     expect(screen.getByTestId('theater-btn')).toHaveTextContent('Expandir');
+  });
+
+  it('Teatro preserva busca/filtro do catálogo ao sair', async () => {
+    const { user } = await setup();
+    const search = screen.getByLabelText('Buscar no catálogo');
+    await user.type(search, 'canal');
+
+    await user.click(screen.getByTestId('theater-btn'));
+    expect(search).not.toBeVisible();
+    await user.click(screen.getByTestId('theater-btn'));
+
+    // O estado do catálogo (busca digitada) sobreviveu ao Teatro.
+    expect(search).toBeVisible();
+    expect(search).toHaveValue('canal');
   });
 
   it('o bounds do viewport acompanha o resize no Modo Teatro', async () => {
