@@ -1,0 +1,43 @@
+# electron-builder — Marco 4 (ADR-003: docs/adr/003-empacotamento-windows-e-atualizacoes.md).
+# Dois alvos no mesmo build: instalador NSIS per-user + executável Portable único.
+#
+# O diretório `app` (release-app/) é montado por scripts/release/stage-app.mjs
+# (card T-PKG) a partir dos artefatos de build: apps/backend/dist (main+preload),
+# apps/frontend/dist (renderer) e as dependências de produção dos workspaces.
+# Binários do mpv ficam fora do Git em resources/bin/mpv/ (baixados e verificados
+# por SHA-256 via scripts/release/fetch-mpv.mjs + mpv-manifest.json).
+appId: io.github.pedrojhms.m3udeck
+productName: M3UDeck
+electronVersion: 45.8.2
+directories:
+  app: release-app
+  output: release
+  buildResources: resources
+files:
+  - package.json
+  - dist/**
+extraResources:
+  - from: resources/bin/mpv/
+    to: mpv/
+win:
+  icon: resources/icons/icon.ico
+  target:
+    - target: nsis
+      arch: x64
+    - target: portable
+      arch: x64
+nsis:
+  oneClick: false
+  perMachine: false
+  requestExecutionLevel: user
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  artifactName: M3UDeck-Setup-${version}.exe
+portable:
+  compression: normal
+  requestExecutionLevel: user
+  artifactName: M3UDeck-Portable-${version}.exe
+publish:
+  provider: github
+  owner: Pedrojhms
+  repo: m3udeck
