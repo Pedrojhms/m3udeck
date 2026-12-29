@@ -62,7 +62,10 @@ function baseQueryFor(section: CatalogSection): CatalogQuery {
 
 export function CatalogView({ bridge, section, sources, selectedId, onSelect, onPlay }: CatalogViewProps) {
   const [searchInput, setSearchInput] = useState('');
-  const search = useDebouncedValue(searchInput, 250);
+  // Debounce ~320ms: curto o bastante para parecer instantâneo, longo para
+  // não disparar uma query a cada tecla (M5-F-FE).
+  const search = useDebouncedValue(searchInput, 320);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [groupTitle, setGroupTitle] = useState('');
   const [sourceId, setSourceId] = useState('');
   // Favoritos/Recentes não têm categoria fixa: o filtro de categoria é explícito
@@ -207,24 +210,77 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect, on
 
   const showSeriesMeta = section === 'series';
 
+  // Busca em andamento: o debounce ainda não disparou (digitação) OU a query
+  // está voando sobre uma lista que já tem itens (refetch). Nesse intervalo a
+  // lista anterior permanece montada, apenas atenuada — sem desmontar/piscar
+  // (M5-F-FE). Respostas obsoletas seguem descartadas pelo token seqRef.
+  const searchPending = searchInput !== search;
+  const isSearching = searchPending || (status === 'loading' && items.length > 0);
+
+  const clearSearch = () => {
+    setSearchInput('');
+    searchInputRef.current?.focus();
+  };
+
   return (
     <section className="catalog-view" aria-label={SECTION_TITLES[section]}>
       <header className="catalog-header">
         <div className="catalog-heading">
           <h1>{SECTION_TITLES[section]}</h1>
           <span className="catalog-count" data-testid="catalog-count">
-            {status === 'ready' ? `${total.toLocaleString('pt-BR')} itens` : '…'}
+            {status === 'ready' || (status === 'loading' && items.length > 0)
+              ? `${total.toLocaleString('pt-BR')} itens`
+              : '…'}
           </span>
         </div>
         <div className="catalog-filters">
-          <input
-            type="search"
-            className="catalog-search"
-            aria-label="Buscar no catálogo"
-            placeholder="Buscar no catálogo…"
-            value={searchInput}
-            onChange={(event) => setSearchInput(event.target.value)}
-          />
+          <div className="catalog-search-field">
+            <input
+              ref={searchInputRef}
+              type="search"
+              className="catalog-search"
+              aria-label="Buscar no catálogo"
+              placeholder="Buscar no catálogo…"
+              value={searchInput}
+              onChange={(event) => setSearchInput(event.target.value)}
+              onKeyDown={(event) => {
+                // Esc no campo limpa a busca (o atalho global não alcança: o
+                // foco está dentro do input).
+                if (event.key === 'Escape' && searchInput !== '') {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setSearchInput('');
+                }
+              }}
+            />
+            {searchInput !== '' ? (
+              <button
+                type="button"
+                className="catalog-search-clear"
+                data-testid="search-clear"
+                aria-label="Limpar busca"
+                title="Limpar busca (Esc)"
+                onClick={clearSearch}
+              >
+                ×
+              </button>
+            ) : null}
+            {/* Região viva discreta: anuncia "Buscando…" quando a busca inicia
+                e some sozinha quando a resposta chega (aria-live polite). */}
+            <span
+              className="catalog-search-status"
+              data-testid="search-status"
+              role="status"
+              aria-live="polite"
+            >
+              {isSearching ? (
+                <>
+                  <span className="catalog-spinner" aria-hidden="true" />
+                  <span>Buscando…</span>
+                </>
+              ) : null}
+            </span>
+          </div>
           {isMixedSection ? (
             <select
               className="catalog-category-filter"
@@ -269,7 +325,12 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect, on
         </div>
       </header>
 
-      {status === 'loading' ? <p className="catalog-status">Carregando catálogo…</p> : null}
+      {/* Mensagem de carregamento só na carga inicial (sem lista montada);
+          durante refetch de busca/filtro a lista anterior permanece visível,
+          atenuada pelo wrapper .catalog-list-loading. */}
+      {status === 'loading' && items.length === 0 ? (
+        <p className="catalog-status">Carregando catálogo…</p>
+      ) : null}
       {status === 'error' ? (
         <p className="catalog-status catalog-error" role="alert">
           Erro ao carregar o catálogo: {errorMessage}
@@ -285,18 +346,23 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect, on
           Nenhum item nesta visão. Ajuste a busca ou os filtros.
         </p>
       ) : null}
-      {status === 'ready' && items.length > 0 ? (
-        <CatalogList
-          items={items}
-          selectedId={selectedId}
-          showSeriesMeta={showSeriesMeta}
-          onSelect={onSelect}
-          onPlay={onPlay}
-          onToggleFavorite={toggleFavorite}
-          hasMore={hasMore}
-          loadingMore={loadingMore}
-          onLoadMore={loadMore}
-        />
+      {items.length > 0 && status !== 'error' ? (
+        <div
+          className={`catalog-list-wrap${isSearching ? ' catalog-list-loading' : ''}`}
+          data-testid="catalog-list-wrap"
+        >
+          <CatalogList
+            items={items}
+            selectedId={selectedId}
+            showSeriesMeta={showSeriesMeta}
+            onSelect={onSelect}
+            onPlay={onPlay}
+            onToggleFavorite={toggleFavorite}
+            hasMore={hasMore}
+            loadingMore={loadingMore}
+            onLoadMore={loadMore}
+          />
+        </div>
       ) : null}
     </section>
   );

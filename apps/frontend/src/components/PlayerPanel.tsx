@@ -833,6 +833,11 @@ export function PlayerPanel({
         </>
       ) : null}
 
+      {/* HUD: bloco único com tudo que compõe a barra de controles — status,
+          reconexão, erro, seek, controles, erros de ação, faixas e volume.
+          No Modo Teatro o CSS reposiciona este bloco logo abaixo do viewport
+          e o compacta/centraliza (não estica botões/volume em ultrawide). */}
+      <div className="player-hud" data-testid="player-hud">
       {/* Barra de estado: rótulo PT-BR + selo "Ao vivo" na região viva
           (role=status/aria-live anuncia só as mudanças de estado). O relógio
           fica FORA da região — o motor emite a cada segundo inteiro e
@@ -1077,6 +1082,7 @@ export function PlayerPanel({
           />
           <span>Mudo</span>
         </label>
+      </div>
       </div>
     </aside>
   );

@@ -1,9 +1,10 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { App } from '../App.js';
 import { createMockBridge } from '../api/mock.js';
 import { resetBridgeForTests } from '../api/bridge.js';
+import type { CatalogPage } from '@m3udeck/contracts';
 
 function useBridge(): void {
   window.iptvApi = createMockBridge();
@@ -68,9 +69,115 @@ describe('navegação por categoria', () => {
   it('abre a gestão de playlists', async () => {
     const user = userEvent.setup();
     render(<App />);
-
     await user.click(screen.getByRole('button', { name: /Gerenciar Playlists/ }));
     expect(screen.getByTestId('add-form')).toBeInTheDocument();
     expect(screen.getByTestId('source-list')).toBeInTheDocument();
+  });
+});
+
+describe('busca: loading amigável, debounce ~320ms e descarte de respostas', () => {
+  it('spinner "Buscando…" em região viva e lista anterior atenuada (não desmontada)', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findAllByTestId('catalog-row');
+    const search = screen.getByLabelText('Buscar no catálogo');
+    await user.type(search, 'Canal 12 HD');
+
+    // Durante o debounce/refetch: rótulo "Buscando…" com aria-live polite,
+    // spinner presente e a lista anterior montada (atenuada, sem flicker).
+    const status = screen.getByTestId('search-status');
+    expect(status).toHaveAttribute('aria-live', 'polite');
+    expect(status).toHaveAttribute('role', 'status');
+    expect(status).toHaveTextContent('Buscando…');
+    expect(status.querySelector('.catalog-spinner')).not.toBeNull();
+    const wrap = screen.getByTestId('catalog-list-wrap');
+    expect(wrap).toHaveClass('catalog-list-loading');
+    expect(screen.getAllByTestId('catalog-row').length).toBeGreaterThan(0);
+
+    // Resposta pronta: spinner some, atenuação sai e a lista é filtrada.
+    await waitFor(() => {
+      expect(screen.getByTestId('search-status')).toBeEmptyDOMElement();
+    }, { timeout: 2000 });
+    expect(screen.getByTestId('catalog-list-wrap')).not.toHaveClass('catalog-list-loading');
+    const rows = screen.getAllByTestId('catalog-row');
+    expect(rows.length).toBe(1);
+    expect(rows[0]).toHaveTextContent('Canal 12 HD');
+  });
+
+  it('botão limpar esvazia o campo, devolve o foco e some', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findAllByTestId('catalog-row');
+    const search = screen.getByLabelText('Buscar no catálogo');
+    await user.type(search, 'canal');
+
+    const clear = screen.getByTestId('search-clear');
+    await user.click(clear);
+    expect(search).toHaveValue('');
+    expect(document.activeElement).toBe(search);
+    expect(screen.queryByTestId('search-clear')).not.toBeInTheDocument();
+    // Lista volta ao estado cheio (busca limpa).
+    await waitFor(() => {
+      expect(screen.getAllByTestId('catalog-row').length).toBeGreaterThan(1);
+    }, { timeout: 2000 });
+  });
+
+  it('Esc no campo limpa a busca', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findAllByTestId('catalog-row');
+    const search = screen.getByLabelText('Buscar no catálogo');
+    await user.type(search, 'canal');
+    await user.keyboard('{Escape}');
+    expect(search).toHaveValue('');
+    expect(screen.queryByTestId('search-clear')).not.toBeInTheDocument();
+  });
+
+  it('debounce agrupa as teclas em uma query e seqRef descarta resposta antiga', async () => {
+    const bridge = createMockBridge({ engineAvailable: true });
+    const originalQuery = bridge.catalog.query.bind(bridge.catalog);
+    const pending: { search: string; resolve: (page: CatalogPage) => void }[] = [];
+    bridge.catalog.query = (query) =>
+      new Promise((resolve) => {
+        pending.push({ search: query.search ?? '', resolve: resolve as (page: CatalogPage) => void });
+      });
+    window.iptvApi = bridge;
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Query inicial do mount fica pendente até ser resolvida manualmente.
+    await waitFor(() => expect(pending.length).toBe(1), { timeout: 2000 });
+    pending[0]!.resolve(await originalQuery({ category: 'live', offset: 0, limit: 500 }));
+    await screen.findAllByTestId('catalog-row');
+
+    // Digitação rápida: o debounce (~320ms) dispara UMA query com o texto
+    // completo — não uma por tecla.
+    const search = screen.getByLabelText('Buscar no catálogo');
+    await user.type(search, 'Canal 12');
+    await waitFor(() => expect(pending.length).toBe(2), { timeout: 2000 });
+    expect(pending[1]!.search).toBe('Canal 12');
+
+    // Segunda busca antes da primeira responder: duas queries em voo.
+    await user.type(search, ' HD');
+    await waitFor(() => expect(pending.length).toBe(3), { timeout: 2000 });
+    expect(pending[2]!.search).toBe('Canal 12 HD');
+
+    // Resolve a mais NOVA primeiro; a antiga (seq obsoleta) é descartada.
+    pending[2]!.resolve(
+      await originalQuery({ category: 'live', search: 'Canal 12 HD', offset: 0, limit: 500 }),
+    );
+    await waitFor(() => {
+      expect(screen.getAllByTestId('catalog-row')[0]).toHaveTextContent('Canal 12 HD');
+    }, { timeout: 2000 });
+    const rowsAfterNew = screen.getAllByTestId('catalog-row').map((row) => row.textContent);
+
+    pending[1]!.resolve(
+      await originalQuery({ category: 'live', search: 'Canal 12', offset: 0, limit: 500 }),
+    );
+    // A resposta antiga não pode sobrescrever a nova.
+    await waitFor(() => {
+      expect(screen.getByTestId('search-status')).toBeEmptyDOMElement();
+    }, { timeout: 2000 });
+    expect(screen.getAllByTestId('catalog-row').map((row) => row.textContent)).toEqual(rowsAfterNew);
   });
 });

@@ -325,13 +325,15 @@ describe('banner de atualização inline', () => {
   it('banner e erro de update não usam position: fixed', () => {
     expect(ruleBody('.update-banner')).not.toMatch(/position:\s*fixed/);
     expect(ruleBody('.update-error')).not.toMatch(/position:\s*fixed/);
-    // Faixa inline na linha 1 do grid do .app-shell, cobrindo todas as colunas.
-    expect(ruleBody('.update-banner')).toMatch(/grid-column:\s*1\s*\/\s*-1/);
-    expect(ruleBody('.update-error')).toMatch(/grid-column:\s*1\s*\/\s*-1/);
-    expect(ruleBody('.app-shell')).toMatch(/grid-template-rows:\s*auto\s+1fr/);
+    // M5-D: o banner vive FORA do grid — faixa flex própria no wrapper
+    // .app-body; o .app-shell é linha única 1fr e toma a altura restante.
+    expect(ruleBody('.app-body')).toMatch(/flex-direction:\s*column/);
+    expect(ruleBody('.app-shell')).toMatch(/grid-template-rows:\s*minmax\(0,\s*1fr\)/);
+    expect(ruleBody('.app-shell')).toMatch(/flex:\s*1 1 auto/);
+    expect(ruleBody('.update-banner')).not.toMatch(/grid-column/);
   });
 
-  it('banner renderiza como primeira faixa do .app-shell', async () => {
+  it('banner renderiza como primeira faixa do .app-body, acima do .app-shell', async () => {
     window.iptvApi = createMockBridge({
       engineAvailable: true,
       updateAvailable: true,
@@ -341,7 +343,11 @@ describe('banner de atualização inline', () => {
     const banner = await screen.findByTestId('update-banner');
     const bannerParent = banner.parentElement;
     expect(bannerParent).not.toBeNull();
-    expect(bannerParent!.className).toContain('app-shell');
+    expect(bannerParent!.className).toContain('app-body');
+    // Irmão anterior do grid: a ausência do banner não reserva linha no grid.
+    const shell = bannerParent!.querySelector('.app-shell');
+    expect(shell).not.toBeNull();
+    expect(banner.compareDocumentPosition(shell!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
 

@@ -117,55 +117,61 @@ export function App() {
   };
 
   return (
-    <div
-      className={`app-shell${theater ? ' theater' : ''}`}
-      ref={shellRef}
-      style={theater ? undefined : { gridTemplateColumns: `220px 1fr ${HANDLE_WIDTH}px ${width}px` }}
-    >
+    // Wrapper externo em coluna flex: o banner de atualização vive ACIMA do
+    // grid do app (linha própria), então a ausência do banner não reserva nem
+    // prende os filhos numa linha `auto` — o .app-shell ocupa 100% da altura
+    // restante em qualquer modo (M5-D).
+    <div className="app-body">
       <UpdateBanner bridge={bridge} />
-      {/* Modo Teatro oculta (não desmonta) sidebar/catálogo/divisor: busca,
-          filtro e scroll do catálogo são preservados ao sair do Teatro. */}
-      <Sidebar section={section} onSelect={setSection} hidden={theater} />
-      <main className="app-main" hidden={theater}>
-        {showCatalog ? (
-          <CatalogView
-            key={catalogSection}
-            bridge={bridge}
-            section={catalogSection}
-            sources={sources}
-            selectedId={selected?.id ?? null}
-            onSelect={setSelected}
-            onPlay={handlePlay}
-          />
-        ) : (
-          <PlaylistsManager bridge={bridge} sources={sources} onChanged={refreshSources} />
-        )}
-      </main>
       <div
-        className="resize-handle"
-        data-testid="resize-handle"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Ajustar largura do player"
-        aria-valuemin={PLAYER_WIDTH_MIN}
-        aria-valuemax={maxWidth}
-        aria-valuenow={width}
-        tabIndex={theater ? -1 : 0}
-        hidden={theater}
-        onPointerDown={startResize}
-        onKeyDown={onSeparatorKeyDown}
-      />
-      <PlayerPanel
-        bridge={bridge}
-        selected={selected}
-        state={playerState}
-        diagnostics={diagnostics}
-        onDiagnostics={setDiagnostics}
-        theater={theater}
-        onToggleTheater={toggleTheater}
-        playSignal={playSignal}
-        fullscreenToggleRef={fullscreenToggleRef}
-      />
+        className={`app-shell${theater ? ' theater' : ''}`}
+        ref={shellRef}
+        style={theater ? undefined : { gridTemplateColumns: `220px 1fr ${HANDLE_WIDTH}px ${width}px` }}
+      >
+        {/* Modo Teatro oculta (não desmonta) sidebar/catálogo/divisor: busca,
+            filtro e scroll do catálogo são preservados ao sair do Teatro. */}
+        <Sidebar section={section} onSelect={setSection} hidden={theater} />
+        <main className="app-main" hidden={theater}>
+          {showCatalog ? (
+            <CatalogView
+              key={catalogSection}
+              bridge={bridge}
+              section={catalogSection}
+              sources={sources}
+              selectedId={selected?.id ?? null}
+              onSelect={setSelected}
+              onPlay={handlePlay}
+            />
+          ) : (
+            <PlaylistsManager bridge={bridge} sources={sources} onChanged={refreshSources} />
+          )}
+        </main>
+        <div
+          className="resize-handle"
+          data-testid="resize-handle"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Ajustar largura do player"
+          aria-valuemin={PLAYER_WIDTH_MIN}
+          aria-valuemax={maxWidth}
+          aria-valuenow={width}
+          tabIndex={theater ? -1 : 0}
+          hidden={theater}
+          onPointerDown={startResize}
+          onKeyDown={onSeparatorKeyDown}
+        />
+        <PlayerPanel
+          bridge={bridge}
+          selected={selected}
+          state={playerState}
+          diagnostics={diagnostics}
+          onDiagnostics={setDiagnostics}
+          theater={theater}
+          onToggleTheater={toggleTheater}
+          playSignal={playSignal}
+          fullscreenToggleRef={fullscreenToggleRef}
+        />
+      </div>
     </div>
   );
 }

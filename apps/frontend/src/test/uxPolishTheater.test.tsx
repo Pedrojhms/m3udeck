@@ -471,3 +471,88 @@ describe('Modo Teatro e bounds do mpv', () => {
     });
   });
 });
+
+describe('M5-D — Modo Teatro 100% altura e HUD compacto', () => {
+  /** Corpo da primeira regra do seletor no styles.css real. */
+  function ruleBody(selector: string): string {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = stylesCss.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, 's'));
+    return match?.[1] ?? '';
+  }
+
+  it('wrapper .app-body em coluna flex: banner fora do grid, shell toma a altura', () => {
+    expect(ruleBody('.app-body')).toMatch(/display:\s*flex/);
+    expect(ruleBody('.app-body')).toMatch(/flex-direction:\s*column/);
+    expect(ruleBody('.app-body')).toMatch(/height:\s*100%/);
+    // O grid não reserva mais linha auto para o banner: linha única 1fr.
+    expect(ruleBody('.app-shell')).toMatch(/grid-template-rows:\s*minmax\(0,\s*1fr\)/);
+    expect(ruleBody('.app-shell')).toMatch(/flex:\s*1 1 auto/);
+    expect(ruleBody('.app-shell')).toMatch(/min-height:\s*0/);
+    expect(stylesCss).not.toMatch(/grid-template-rows:\s*auto\s+1fr/);
+  });
+
+  it('sem banner de update, .app-body tem apenas o .app-shell (sem faixa vazia)', async () => {
+    // Mock padrão: sem atualização disponível → UpdateBanner renderiza null.
+    render(<App />);
+    await screen.findAllByTestId('catalog-row');
+    const body = document.querySelector('.app-body')!;
+    expect(body.children).toHaveLength(1);
+    expect(body.firstElementChild!.className).toContain('app-shell');
+  });
+
+  it('com banner, ele é irmão anterior do grid (não reserva linha no shell)', async () => {
+    window.iptvApi = createMockBridge({ engineAvailable: true, updateAvailable: true });
+    render(<App />);
+    const banner = await screen.findByTestId('update-banner');
+    const body = document.querySelector('.app-body')!;
+    expect(body.children).toHaveLength(2);
+    expect(body.firstElementChild).toBe(banner);
+    expect(body.lastElementChild!.className).toContain('app-shell');
+  });
+
+  it('teatro sem banner: o painel é o único filho visível do grid e ocupa a linha 1fr', async () => {
+    const { user } = await setup();
+    await user.click(screen.getByTestId('theater-btn'));
+    const shell = document.querySelector('.app-shell')!;
+    expect(shell).toHaveClass('theater');
+    // Sidebar/catálogo/divisor ocultos; o player é o único filho visível.
+    expect(document.querySelector('.sidebar')).not.toBeVisible();
+    expect(document.querySelector('.app-main')).not.toBeVisible();
+    expect(screen.getByTestId('resize-handle')).not.toBeVisible();
+    expect(document.querySelector('.player-panel')).toBeVisible();
+    // No Teatro o grid tem uma coluna só: o painel ocupa 100% da largura/altura.
+    expect(shell).not.toHaveStyle('display: none');
+    expect(ruleBody('.app-shell.theater')).toMatch(/grid-template-columns:\s*1fr/);
+  });
+
+  it('vídeo do teatro: flex 1 com min-height 0 (~80–85% da altura, sem piso de 320px)', () => {
+    // Há duas regras .theater para a viewport (order e dimensão): exige a de
+    // dimensão (a que contém flex) e garante que o piso antigo sumiu.
+    expect(stylesCss).toMatch(/\.player-panel\.theater \.player-viewport\s*\{[^}]*flex:\s*1 1 auto[^}]*\}/s);
+    expect(stylesCss).toMatch(/\.player-panel\.theater \.player-viewport\s*\{[^}]*min-height:\s*0[^}]*\}/s);
+    expect(stylesCss).not.toMatch(/min-height:\s*320px/);
+  });
+
+  it('HUD existe no DOM e contém controles, seek e volume', async () => {
+    const { user } = await setup();
+    await user.click(screen.getByTestId('theater-btn'));
+    const hud = screen.getByTestId('player-hud');
+    expect(hud).toHaveClass('player-hud');
+    expect(hud).toContainElement(screen.getByTestId('player-controls'));
+    expect(hud).toContainElement(screen.getByTestId('volume-slider'));
+    expect(hud).toContainElement(screen.getByTestId('player-status-row'));
+  });
+
+  it('HUD do teatro compacto e centralizado: botões não esticam, volume limitado', () => {
+    // Reposicionado logo abaixo do viewport: header 0, viewport 1, HUD 3.
+    // (Cada seletor tem mais de uma regra no arquivo; exige a que contém order.)
+    expect(stylesCss).toMatch(/\.player-panel\.theater \.player-viewport\s*\{[^}]*order:\s*1[^}]*\}/s);
+    expect(stylesCss).toMatch(/\.player-panel\.theater \.player-hud\s*\{[^}]*order:\s*3[^}]*\}/s);
+    // Centralizado com largura limitada (não estica em ultrawide/QHD).
+    expect(stylesCss).toMatch(/\.player-panel\.theater \.player-hud\s*\{[^}]*align-self:\s*center/s);
+    expect(stylesCss).toMatch(/\.player-panel\.theater \.player-hud\s*\{[^}]*width:\s*min\(960px, 100%\)/s);
+    expect(ruleBody('.player-panel.theater .player-controls')).toMatch(/justify-content:\s*center/);
+    expect(ruleBody('.player-panel.theater .player-controls button')).toMatch(/flex:\s*0 1 auto/);
+    expect(stylesCss).toMatch(/\.player-panel\.theater \.player-volume\s*\{[^}]*width:\s*min\(420px, 100%\)/s);
+  });
+});

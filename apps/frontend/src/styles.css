@@ -95,14 +95,27 @@ button:focus-visible {
   outline-offset: 1px;
 }
 
+/* Wrapper externo do app (M5-D): coluna flex de altura total — o banner de
+   atualização ocupa sua própria faixa no topo e o .app-shell toma 100% da
+   altura restante. Sem isso, o grid `auto 1fr` prendia todos os filhos na
+   linha auto quando o banner não existia (metade inferior vazia). */
+.app-body {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+
 .app-shell {
   display: grid;
   /* Fallback estático; o App aplica gridTemplateColumns inline com a largura
      persistida da coluna do player (220px sidebar | 1fr catálogo | divisor | player). */
   grid-template-columns: 220px 1fr 6px 440px;
-  /* Linha 1: faixa inline do banner de atualização (auto); linha 2: app. */
-  grid-template-rows: auto 1fr;
-  height: 100%;
+  /* Linha única ocupando toda a altura do wrapper: o banner vive fora do
+     grid (irmão em .app-body), então não reserva linha própria. */
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -790,16 +803,19 @@ button:focus-visible {
   color: var(--text-muted);
 }
 
-/* Modo Teatro: o vídeo estica para ocupar a altura disponível do painel. */
+/* Modo Teatro: o vídeo estica para ocupar a altura disponível do painel.
+   flex: 1 + min-height: 0 deixa o vídeo com ~80–85% da área vertical (o HUD
+   compacto abaixo consome o resto); o mínimo antigo de 320px prendia o
+   painel na altura do conteúdo quando não havia banner. */
 .player-panel.theater .player-stage {
   flex: 1 1 auto;
-  min-height: 320px;
+  min-height: 0;
 }
 
 .player-panel.theater .player-viewport {
   aspect-ratio: auto;
   flex: 1 1 auto;
-  min-height: 320px;
+  min-height: 0;
 }
 
 .player-diag {
@@ -1050,11 +1066,10 @@ button:focus-visible {
   padding: 0 8px;
 }
 
-/* Faixa inline do banner de atualização no topo do .app-shell (linha 1 do
-   grid, spanning todas as colunas): nunca é position: fixed nem cobre o
+/* Faixa inline do banner de atualização no topo do .app-body (irmão do
+   .app-shell, linha flex própria): nunca é position: fixed nem cobre o
    título "Player" ou o catálogo. */
 .update-banner {
-  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   gap: 16px;
@@ -1114,9 +1129,8 @@ button:focus-visible {
 }
 
 /* Aviso discreto de falha na checagem de atualização: dispensável, faixa
-   inline na linha 1 do grid (mesma regra do banner). */
+   inline no topo do .app-body (mesma regra do banner). */
 .update-error {
-  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1139,4 +1153,112 @@ button:focus-visible {
 .update-error button:hover {
   color: var(--text);
   background: transparent;
+}
+
+/* === M5-D — Modo Teatro 100% altura: HUD compacto logo abaixo do vídeo ===
+   Bloco isolado (rebase trivial contra B-FE/E-FE): só regras .theater do
+   player. O HUD (status/reconnect/erro/seek/controles/faixas/volume) é
+   reposicionado com `order` para ficar imediatamente abaixo do viewport;
+   o vídeo (flex: 1, min-height: 0) ocupa ~80–85% da área vertical. */
+.player-panel.theater .player-header { order: 0; }
+.player-panel.theater .player-viewport { order: 1; }
+.player-panel.theater .player-warning { order: 2; }
+.player-panel.theater .player-hud { order: 3; }
+.player-panel.theater .player-now { order: 4; }
+.player-panel.theater .player-engine-source { order: 5; }
+.player-panel.theater .player-binary-error { order: 6; }
+
+.player-panel.theater .player-hud {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  /* Centralizado e com largura limitada: em ultrawide/QHD a barra não estica
+     até as bordas — botões e volume mantêm tamanho ergonômico. */
+  align-self: center;
+  width: min(960px, 100%);
+}
+
+.player-panel.theater .player-controls { justify-content: center; }
+.player-panel.theater .player-controls button { flex: 0 1 auto; }
+.player-panel.theater .player-seek { width: 100%; }
+.player-panel.theater .player-status-row { justify-content: center; }
+.player-panel.theater .player-volume {
+  align-self: center;
+  width: min(420px, 100%);
+}
+.player-panel.theater .player-now {
+  align-self: center;
+  text-align: center;
+}
+
+/* === M5-F-FE — Busca: campo com limpar/Esc + spinner "Buscando…" ===
+   Bloco isolado: spinner discreto ao lado do campo, rótulo em região viva
+   (aria-live polite) e lista anterior atenuada (nunca desmontada) durante o
+   carregamento do debounce/refetch. */
+.catalog-search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 220px;
+}
+
+.catalog-search-field .catalog-search {
+  flex: 1;
+  min-width: 0;
+}
+
+.catalog-search-clear {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.catalog-search-clear:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.catalog-search-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.catalog-spinner {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  animation: catalog-spin 0.8s linear infinite;
+}
+
+@keyframes catalog-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Wrapper da lista virtualizada: mantém o scroll em coluna flex e atenua a
+   lista anterior enquanto a nova busca carrega (sem desmontar/piscar). */
+.catalog-list-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  transition: opacity 120ms ease;
+}
+
+.catalog-list-wrap.catalog-list-loading {
+  opacity: 0.45;
+  pointer-events: none;
 }
