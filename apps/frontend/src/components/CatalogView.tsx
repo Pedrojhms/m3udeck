@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CatalogQuery, GroupSummary, IptvBridgeApi, MediaItem, PlaylistSource } from '@m3udeck/contracts';
+import type {
+  CatalogQuery,
+  GroupSummary,
+  IptvBridgeApi,
+  MediaCategory,
+  MediaItem,
+  PlaylistSource,
+} from '@m3udeck/contracts';
 import { useDebouncedValue } from '../hooks/useDebouncedValue.js';
 import { CatalogList } from './CatalogList.js';
 
@@ -7,6 +14,18 @@ export type CatalogSection = 'live' | 'movie' | 'series' | 'favorites' | 'recent
 
 /** Tamanho da página do contrato `catalog.query` (mesmo limite do backend). */
 const PAGE_SIZE = 500;
+
+/** Seções com categoria fixa pela própria aba (o filtro de grupo já é daquela categoria). */
+function categorizedSection(section: CatalogSection): MediaCategory | undefined {
+  return section === 'live' || section === 'movie' || section === 'series' ? section : undefined;
+}
+
+/** Rótulos das categorias para o filtro de Favoritos/Recentes (sem categoria fixa). */
+const CATEGORY_OPTIONS: { value: MediaCategory; label: string }[] = [
+  { value: 'live', label: 'Canais' },
+  { value: 'movie', label: 'Filmes' },
+  { value: 'series', label: 'Séries' },
+];
 
 interface CatalogViewProps {
   bridge: IptvBridgeApi;
@@ -44,6 +63,9 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect }: 
   const search = useDebouncedValue(searchInput, 250);
   const [groupTitle, setGroupTitle] = useState('');
   const [sourceId, setSourceId] = useState('');
+  // Favoritos/Recentes não têm categoria fixa: o filtro de categoria é explícito
+  // (vazio = todas). Nas demais abas a categoria vem da própria aba.
+  const [categoryFilter, setCategoryFilter] = useState<'' | MediaCategory>('');
   const [items, setItems] = useState<MediaItem[]>([]);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
@@ -56,11 +78,29 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect }: 
   // descartadas, evitando que requisições antigas sobrescrevam o estado atual.
   const seqRef = useRef(0);
 
+  const isMixedSection = section === 'favorites' || section === 'recent';
+  const tabCategory = categorizedSection(section);
+  // Categoria efetiva para listar grupos e consultar: na aba categorizada é a
+  // própria aba; em Favoritos/Recentes é o filtro explícito (ou todas).
+  const effectiveCategory = tabCategory ?? (categoryFilter || undefined);
+
   const baseQuery = useMemo(() => baseQueryFor(section), [section]);
-  const queryKey = JSON.stringify({ ...baseQuery, search, groupTitle, sourceId });
+  const queryKey = JSON.stringify({
+    ...baseQuery,
+    search,
+    groupTitle,
+    sourceId,
+    category: isMixedSection ? categoryFilter : undefined,
+  });
   const currentQuery = useMemo<CatalogQuery>(
-    () => ({ ...baseQuery, search, groupTitle: groupTitle || undefined, sourceId: sourceId || undefined }),
-    [baseQuery, search, groupTitle, sourceId],
+    () => ({
+      ...baseQuery,
+      search,
+      groupTitle: groupTitle || undefined,
+      sourceId: sourceId || undefined,
+      category: isMixedSection ? (categoryFilter || undefined) : baseQuery.category,
+    }),
+    [baseQuery, search, groupTitle, sourceId, isMixedSection, categoryFilter],
   );
 
   // Carrega apenas a 1ª página: o contador usa `page.total` desde o início e o
@@ -108,13 +148,13 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect }: 
 
   useEffect(() => {
     let cancelled = false;
-    const category = section === 'live' || section === 'movie' || section === 'series' ? section : undefined;
     bridge.catalog
-      .listGroups(category, sourceId || undefined)
+      .listGroups(effectiveCategory, sourceId || undefined)
       .then((result) => {
         if (cancelled) return;
         setGroups(result);
-        // Se o grupo selecionado não existe mais na lista (ex.: trocou a fonte), limpa o filtro.
+        // Se o grupo selecionado não existe mais na lista (ex.: trocou a fonte
+        // ou a categoria), limpa o filtro.
         setGroupTitle((current) => (current && !result.some((group) => group.name === current) ? '' : current));
       })
       .catch(() => {
@@ -123,13 +163,12 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect }: 
     return () => {
       cancelled = true;
     };
-  }, [bridge, section, sourceId]);
+  }, [bridge, effectiveCategory, sourceId]);
 
   // Em Favoritos/Recentes (sem categoria fixa) o mesmo grupo pode existir em
   // categorias distintas: agrega por nome para evitar <option> duplicadas.
   const groupOptions = useMemo(() => {
-    const categorized = section === 'live' || section === 'movie' || section === 'series';
-    if (categorized) {
+    if (tabCategory !== undefined) {
       return groups.map((group) => ({ name: group.name, count: group.count }));
     }
     const aggregated = new Map<string, number>();
@@ -139,7 +178,7 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect }: 
     return [...aggregated.entries()]
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'pt-BR'));
-  }, [groups, section]);
+  }, [groups, tabCategory]);
 
   const toggleFavorite = useCallback(
     async (item: MediaItem) => {
@@ -184,9 +223,24 @@ export function CatalogView({ bridge, section, sources, selectedId, onSelect }: 
             value={searchInput}
             onChange={(event) => setSearchInput(event.target.value)}
           />
+          {isMixedSection ? (
+            <select
+              className="catalog-category-filter"
+              aria-label="Categoria"
+              value={categoryFilter}
+              onChange={(event) => setCategoryFilter(event.target.value as '' | MediaCategory)}
+            >
+              <option value="">Todas as categorias</option>
+              {CATEGORY_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          ) : null}
           <select
             className="catalog-group-filter"
-            aria-label="Filtrar por grupo"
+            aria-label="Grupo"
             value={groupTitle}
             onChange={(event) => setGroupTitle(event.target.value)}
           >

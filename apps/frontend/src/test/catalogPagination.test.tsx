@@ -102,7 +102,7 @@ describe('paginação do catálogo (1ª página + scroll infinito)', () => {
     window.iptvApi = bridge;
     render(<App />);
 
-    const groupSelect = screen.getByLabelText('Filtrar por grupo') as HTMLSelectElement;
+    const groupSelect = screen.getByLabelText('Grupo') as HTMLSelectElement;
     await waitFor(() => {
       expect(groupSelect.options.length).toBeGreaterThan(2);
     });

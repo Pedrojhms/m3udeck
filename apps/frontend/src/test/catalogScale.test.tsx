@@ -116,7 +116,7 @@ describe('catálogo em escala (300k sintéticos)', () => {
     window.iptvApi = createMockBridge({ itemCount: TOTAL_ITEMS, onlyCategory: 'live', groupCount: GROUP_COUNT });
     render(<App />);
 
-    const groupSelect = screen.getByLabelText('Filtrar por grupo') as HTMLSelectElement;
+    const groupSelect = screen.getByLabelText('Grupo') as HTMLSelectElement;
     await waitFor(() => {
       // 300 grupos + a opção "Todos os grupos".
       expect(groupSelect.options.length).toBe(GROUP_COUNT + 1);
