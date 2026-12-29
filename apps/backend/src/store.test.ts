@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MediaItem, PlaylistSource } from '@m3udeck/contracts';
 import { Store, isSqliteAvailable } from './store.js';
 
@@ -310,28 +310,40 @@ describe('índices compostos do catálogo (t_aa0671a5)', () => {
     expect(indexesAgain.has('idx_items_category')).toBe(false);
   });
 
-  it('query paginada por categoria usa idx_items_category_title; GROUP BY usa o composto de grupo', async () => {
+  it('planos reais do Store: paginação por categoria usa idx_items_category_title sem TEMP B-TREE; GROUP BY usa o composto de grupo', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    // Captura o SQL real preparado pelo Store (sem copiar SQL à mão no teste).
+    const spy = vi.spyOn(DatabaseSync.prototype, 'prepare');
     const store = makeStore();
     store.replaceItemsForSource('s1', [
       item('p1', 's1', 'Canal Um'),
       item('p2', 's1', 'Canal Dois'),
       { ...item('p3', 's1', 'Filme A'), category: 'movie' },
     ]);
-    const { DatabaseSync } = await import('node:sqlite');
+    spy.mock.calls.length = 0; // descarta o prepare do replaceItemsForSource
+    store.queryCatalog({ category: 'live', limit: 100, offset: 0, excludeSourceIds: ['off'] });
+    store.listGroupSummaries('live');
+    const prepared = spy.mock.calls.map(([sql]) => sql as string);
+    spy.mockRestore();
+
+    const pageSql = prepared.find(
+      (sql) => sql.includes('SELECT i.payload_json') && sql.includes('ORDER BY i.title'),
+    );
+    const groupSql = prepared.find((sql) => sql.includes('GROUP BY i.group_title'));
+    expect(pageSql).toBeDefined();
+    expect(groupSql).toBeDefined();
+
     const db = new DatabaseSync(path.join(store.dir, 'catalog.sqlite'));
     try {
       const pagePlan = db
-        .prepare(
-          'EXPLAIN QUERY PLAN SELECT i.payload_json FROM items i WHERE i.category = ? ORDER BY i.title LIMIT ? OFFSET ?',
-        )
-        .all('live', 100, 0) as { detail: string }[];
+        .prepare(`EXPLAIN QUERY PLAN ${pageSql}`)
+        .all('live', 'off', 100, 0) as { detail: string }[];
       const pageDetail = pagePlan.map((row) => row.detail).join(' | ');
       expect(pageDetail).toContain('idx_items_category_title');
+      expect(pageDetail).not.toContain('TEMP B-TREE');
 
       const groupPlan = db
-        .prepare(
-          'EXPLAIN QUERY PLAN SELECT i.group_title AS group_title, i.category AS category, COUNT(*) AS cnt FROM items i WHERE i.category = ? GROUP BY i.group_title, i.category',
-        )
+        .prepare(`EXPLAIN QUERY PLAN ${groupSql}`)
         .all('live') as { detail: string }[];
       const groupDetail = groupPlan.map((row) => row.detail).join(' | ');
       expect(groupDetail).toContain('idx_items_category_group_title');
