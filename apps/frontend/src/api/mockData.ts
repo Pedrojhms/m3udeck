@@ -1,4 +1,10 @@
-import type { MediaCategory, MediaItem, PlayerViewportBounds, PlaylistSource } from '@m3udeck/contracts';
+import type {
+  MediaCategory,
+  MediaItem,
+  PlayerViewportBounds,
+  PlaylistSource,
+  UpdateMode,
+} from '@m3udeck/contracts';
 
 export interface MockOptions {
   /** Total de itens gerados no catálogo demo (padrão 320). */
@@ -42,6 +48,16 @@ export interface MockOptions {
    * determinísticos para testes de UI.
    */
   syncProgressDelayMs?: number;
+  /** Simula atualização disponível (padrão false → status `'not-available'`). */
+  updateAvailable?: boolean;
+  /** Versão da atualização disponível (padrão `'0.2.0'`). */
+  updateVersion?: string;
+  /** Notas da release da atualização disponível. */
+  updateNotes?: string;
+  /** Formato de distribuição reportado pelo mock (padrão `'nsis'`). */
+  updateMode?: UpdateMode;
+  /** Quando definido, `update.check()` devolve status `'error'` com esta mensagem. */
+  updateError?: string;
 }
 
 export const DEMO_SOURCE_ID = 'src-demo';
