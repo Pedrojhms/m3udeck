@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { EngineDiagnostics, MediaItem, PlaylistSource } from '@m3udeck/contracts';
 import { getBridge } from './api/bridge.js';
 import { CatalogView, type CatalogSection } from './components/CatalogView.js';
@@ -6,7 +7,18 @@ import { PlayerPanel } from './components/PlayerPanel.js';
 import { PlaylistsManager } from './components/PlaylistsManager.js';
 import { Sidebar, type Section } from './components/Sidebar.js';
 import { UpdateBanner } from './components/UpdateBanner.js';
+import { usePlayerShortcuts } from './hooks/usePlayerShortcuts.js';
 import { usePlayerState } from './hooks/usePlayerState.js';
+import { usePlayerWidth, PLAYER_WIDTH_MIN } from './hooks/usePlayerWidth.js';
+
+/** Sinal de reprodução em 1 ação: o PlayerPanel executa com tratamento de erro próprio. */
+interface PlaySignal {
+  item: MediaItem;
+  nonce: number;
+}
+
+/** Largura do divisor arrastável entre catálogo e player (px). */
+const HANDLE_WIDTH = 6;
 
 export function App() {
   const bridge = useMemo(() => getBridge(), []);
@@ -14,7 +26,14 @@ export function App() {
   const [sources, setSources] = useState<PlaylistSource[]>([]);
   const [selected, setSelected] = useState<MediaItem | null>(null);
   const [diagnostics, setDiagnostics] = useState<EngineDiagnostics | null>(null);
+  const [theater, setTheater] = useState(false);
+  const [playSignal, setPlaySignal] = useState<PlaySignal | null>(null);
+  const playNonceRef = useRef(0);
   const playerState = usePlayerState(bridge);
+  const { width, maxWidth, previewWidth, commitWidth } = usePlayerWidth();
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  // O PlayerPanel registra aqui o toggle de tela cheia para o atalho F.
+  const fullscreenToggleRef = useRef<(() => void) | null>(null);
 
   const refreshSources = useCallback(() => {
     bridge.playlists
@@ -34,11 +53,80 @@ export function App() {
   const catalogSection = section as CatalogSection;
   const showCatalog = section !== 'playlists';
 
+  const toggleTheater = useCallback(() => setTheater((value) => !value), []);
+  const toggleFullscreen = useCallback(() => fullscreenToggleRef.current?.(), []);
+  const shortcutActions = useMemo(
+    () => ({ onToggleTheater: toggleTheater, onToggleFullscreen: toggleFullscreen }),
+    [toggleTheater, toggleFullscreen],
+  );
+  usePlayerShortcuts(bridge, playerState, shortcutActions);
+
+  // Reprodução em 1 ação: seleciona e sinaliza o PlayerPanel para dar play
+  // imediatamente (duplo clique na linha, Enter no item selecionado, botão ▶).
+  const handlePlay = useCallback((item: MediaItem) => {
+    setSelected(item);
+    playNonceRef.current += 1;
+    setPlaySignal({ item, nonce: playNonceRef.current });
+  }, []);
+
+  // Divisor arrastável: durante o arraste só a largura muda (preview); o
+  // commit no pointerup persiste em localStorage com limites min/max seguros.
+  const startResize = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    event.preventDefault();
+    const handle = event.currentTarget;
+    // Captura de ponteiro mantém o arraste mesmo se o cursor sair do divisor;
+    // ambientes sem ponteiro ativo (jsdom) simplesmente seguem sem captura.
+    try {
+      handle.setPointerCapture?.(event.pointerId);
+    } catch {
+      /* noop */
+    }
+    const shell = shellRef.current;
+    const shellRight = shell != null ? shell.getBoundingClientRect().right : window.innerWidth;
+    const widthAt = (clientX: number): number => shellRight - clientX - HANDLE_WIDTH;
+    const move = (moveEvent: PointerEvent): void => {
+      previewWidth(widthAt(moveEvent.clientX));
+    };
+    const up = (upEvent: PointerEvent): void => {
+      try {
+        handle.releasePointerCapture?.(upEvent.pointerId);
+      } catch {
+        /* noop */
+      }
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      handle.removeEventListener('pointercancel', up);
+      commitWidth(widthAt(upEvent.clientX));
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+    handle.addEventListener('pointercancel', up);
+  };
+
+  // Acessibilidade do divisor: setas ajustam a largura em passos de 16px.
+  const onSeparatorKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      event.stopPropagation();
+      commitWidth(width + 16);
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      event.stopPropagation();
+      commitWidth(width - 16);
+    }
+  };
+
   return (
-    <div className="app-shell">
+    <div
+      className={`app-shell${theater ? ' theater' : ''}`}
+      ref={shellRef}
+      style={theater ? undefined : { gridTemplateColumns: `220px 1fr ${HANDLE_WIDTH}px ${width}px` }}
+    >
       <UpdateBanner bridge={bridge} />
-      <Sidebar section={section} onSelect={setSection} />
-      <main className="app-main">
+      {/* Modo Teatro oculta (não desmonta) sidebar/catálogo/divisor: busca,
+          filtro e scroll do catálogo são preservados ao sair do Teatro. */}
+      <Sidebar section={section} onSelect={setSection} hidden={theater} />
+      <main className="app-main" hidden={theater}>
         {showCatalog ? (
           <CatalogView
             key={catalogSection}
@@ -47,17 +135,36 @@ export function App() {
             sources={sources}
             selectedId={selected?.id ?? null}
             onSelect={setSelected}
+            onPlay={handlePlay}
           />
         ) : (
           <PlaylistsManager bridge={bridge} sources={sources} onChanged={refreshSources} />
         )}
       </main>
+      <div
+        className="resize-handle"
+        data-testid="resize-handle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Ajustar largura do player"
+        aria-valuemin={PLAYER_WIDTH_MIN}
+        aria-valuemax={maxWidth}
+        aria-valuenow={width}
+        tabIndex={theater ? -1 : 0}
+        hidden={theater}
+        onPointerDown={startResize}
+        onKeyDown={onSeparatorKeyDown}
+      />
       <PlayerPanel
         bridge={bridge}
         selected={selected}
         state={playerState}
         diagnostics={diagnostics}
         onDiagnostics={setDiagnostics}
+        theater={theater}
+        onToggleTheater={toggleTheater}
+        playSignal={playSignal}
+        fullscreenToggleRef={fullscreenToggleRef}
       />
     </div>
   );

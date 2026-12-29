@@ -339,9 +339,9 @@ describe('banner de atualização inline', () => {
     });
     render(<App />);
     const banner = await screen.findByTestId('update-banner');
-    const shell = banner.parentElement;
-    expect(shell).not.toBeNull();
-    expect(shell!.className).toContain('app-shell');
+    const bannerParent = banner.parentElement;
+    expect(bannerParent).not.toBeNull();
+    expect(bannerParent!.className).toContain('app-shell');
   });
 });
 

@@ -11,6 +11,8 @@ interface ItemRowProps {
   selected: boolean;
   showSeriesMeta: boolean;
   onSelect: (item: MediaItem) => void;
+  /** Reprodução em 1 ação: duplo clique na linha, Enter ou botão ▶. */
+  onPlay: (item: MediaItem) => void;
   onToggleFavorite: (item: MediaItem) => void;
 }
 
@@ -18,7 +20,7 @@ function formatSeasonEpisode(season: number, episode: number): string {
   return `T${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
 }
 
-export function ItemRow({ item, selected, showSeriesMeta, onSelect, onToggleFavorite }: ItemRowProps) {
+export function ItemRow({ item, selected, showSeriesMeta, onSelect, onPlay, onToggleFavorite }: ItemRowProps) {
   return (
     <div
       className={`item-row${selected ? ' selected' : ''}`}
@@ -29,9 +31,24 @@ export function ItemRow({ item, selected, showSeriesMeta, onSelect, onToggleFavo
       tabIndex={0}
       aria-pressed={selected}
       onClick={() => onSelect(item)}
+      onDoubleClick={(event) => {
+        // Duplo clique em qualquer parte da linha reproduz (título, logo,
+        // grupo); apenas os botões internos (▶/☆) ficam com o próprio clique.
+        if ((event.target as Element).closest('button')) return;
+        onPlay(item);
+      }}
       onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
+        // Enter/Espaço nos botões internos pertencem ao próprio botão
+        // (Enter na ☆ favorita em vez de tocar); a linha só reage ao foco próprio.
+        if (event.target !== event.currentTarget) return;
+        if (event.key === 'Enter') {
+          // Enter no item selecionado reproduz imediatamente (1 ação).
           event.preventDefault();
+          event.stopPropagation();
+          onPlay(item);
+        } else if (event.key === ' ') {
+          event.preventDefault();
+          event.stopPropagation();
           onSelect(item);
         }
       }}
@@ -63,6 +80,19 @@ export function ItemRow({ item, selected, showSeriesMeta, onSelect, onToggleFavo
         ) : null}
       </span>
       <span className="item-group">{item.groupTitle}</span>
+      <button
+        type="button"
+        className="row-play-btn"
+        data-testid="row-play-btn"
+        aria-label={`Reproduzir ${item.title}`}
+        title={`Reproduzir ${item.title}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          onPlay(item);
+        }}
+      >
+        ▶
+      </button>
       <button
         type="button"
         className="fav-toggle"

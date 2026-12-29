@@ -12,11 +12,13 @@ const SECTIONS: { id: Section; label: string; icon: string }[] = [
 interface SidebarProps {
   section: Section;
   onSelect: (section: Section) => void;
+  /** Modo Teatro: a sidebar fica oculta (estado preservado, não desmontada). */
+  hidden?: boolean;
 }
 
-export function Sidebar({ section, onSelect }: SidebarProps) {
+export function Sidebar({ section, onSelect, hidden }: SidebarProps) {
   return (
-    <nav className="sidebar" aria-label="Navegação principal">
+    <nav className="sidebar" aria-label="Navegação principal" hidden={hidden}>
       <div className="sidebar-brand">
         <span className="sidebar-brand-mark" aria-hidden="true">
           ▶
