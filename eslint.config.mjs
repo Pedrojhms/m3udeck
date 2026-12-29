@@ -14,6 +14,7 @@ export default tseslint.config(
       '**/coverage/**',
       'channels/**',
       '.worktrees/**',
+      '.claude/**',
     ],
   },
   js.configs.recommended,

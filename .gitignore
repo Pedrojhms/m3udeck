@@ -36,3 +36,6 @@ release-app/
 Thumbs.db
 .vscode/
 .idea/
+
+# tooling local (skills/scripts de agentes)
+.claude/
