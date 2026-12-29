@@ -15,6 +15,9 @@ import { buildDiagnosticReport, deriveStreamErrorReason } from '../lib/streamErr
 /** Máximo de tentativas de reconexão ao vivo (espelha RECONNECT_MAX_ATTEMPTS do backend). */
 const RECONNECT_MAX_ATTEMPTS = 3;
 
+/** Auto-hide do HUD de tela cheia: some após este período sem movimento do mouse. */
+const HUD_AUTO_HIDE_MS = 3000;
+
 /** Rótulos legíveis (PT-BR) dos estados do contrato — nunca exibir códigos crus. */
 const STATUS_LABELS: Record<PlayerStatus, string> = {
   idle: 'Pronto',
@@ -50,6 +53,24 @@ function formatSeconds(value: number): string {
   return hours > 0
     ? `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
     : `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+/**
+ * Faixa do trecho já pré-carregado sobre a barra de seek: posição atual +
+ * `bufferedAheadSec` proporcionais à duração (contrato Marco 5, Ponto B).
+ * `null` quando não há duração, sem dado de buffer ou sem largura visível.
+ */
+function bufferBandStyle(
+  positionSec: number,
+  bufferedAheadSec: number | null | undefined,
+  durationSec: number | null | undefined,
+): { left: string; width: string } | null {
+  if (durationSec == null || durationSec <= 0) return null;
+  if (bufferedAheadSec == null || bufferedAheadSec <= 0) return null;
+  const left = Math.min(100, Math.max(0, (positionSec / durationSec) * 100));
+  const width = Math.min(100 - left, Math.max(0, (bufferedAheadSec / durationSec) * 100));
+  if (width <= 0) return null;
+  return { left: `${left}%`, width: `${width}%` };
 }
 
 function trackLabel(track: MediaTrack): string {
@@ -97,6 +118,16 @@ export function PlayerPanel({
   // commit (release/keyup/blur), sem bombardear o IPC a cada pixel.
   const [volumeDrag, setVolumeDrag] = useState<number | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  // Container dedicado da tela cheia: viewport + HUD dockado. O requestFullscreen
+  // é chamado sobre o stage (a janela owned do mpv fica sempre acima do
+  // renderer — restrição Win32 — então o HUD nunca é overlay sobre o vídeo).
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  // HUD de tela cheia: visível por padrão; auto-hide após 3s sem movimento do
+  // mouse (permanece visível com o mouse sobre as faixas ou mídia pausada).
+  const [hudVisible, setHudVisible] = useState(true);
+  const mouseOverHudRef = useRef(false);
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isPausedRef = useRef(false);
   // Última requisição de play em estrutura: o retry a repete.
   const [lastRequest, setLastRequest] = useState<PlayMediaRequest | null>(null);
 
@@ -118,6 +149,7 @@ export function PlayerPanel({
   const status = state?.status ?? 'idle';
   const isPlaying = status === 'playing';
   const isPaused = status === 'paused';
+  isPausedRef.current = isPaused;
   // `seekable` é a verdade do contrato; o fallback por duração cobre snapshots
   // antigos (retrocompatibilidade). seekable === false → selo "Ao vivo".
   const seekEnabled = state?.seekable ?? (state?.durationSec != null && state.durationSec > 0);
@@ -248,18 +280,20 @@ export function PlayerPanel({
   };
 
   // Fullscreen: o contrato não expõe canal IPC dedicado, então a UI usa a
-  // Fullscreen API do renderer sobre a própria viewport do player; os bounds
-  // seguem sincronizados via setViewport e o motor reposiciona a janela.
+  // Fullscreen API do renderer sobre o player-stage (viewport + HUD dockado);
+  // os bounds seguem sincronizados via setViewport e o motor reposiciona a
+  // janela — o ResizeObserver da viewport ajusta o HWND do mpv sem conflito
+  // de Z-order (a janela owned fica sempre acima do renderer).
   useEffect(() => {
     const onChange = (): void => {
-      setIsFullscreen(document.fullscreenElement === viewportRef.current);
+      setIsFullscreen(document.fullscreenElement === stageRef.current);
     };
     document.addEventListener('fullscreenchange', onChange);
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
   const toggleFullscreen = () => {
-    const element = viewportRef.current;
+    const element = stageRef.current;
     if (!element) return;
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => undefined);
@@ -268,6 +302,66 @@ export function PlayerPanel({
       if (request) void request.catch(() => undefined);
     }
   };
+
+  // Auto-hide do HUD: agenda o esconder após HUD_AUTO_HIDE_MS sem movimento
+  // do mouse. Mouse sobre as faixas ou mídia pausada segura o HUD visível;
+  // qualquer movimento no stage reagenda e volta a mostrar as faixas.
+  const cancelHudHide = useCallback(() => {
+    if (hideTimerRef.current != null) {
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }, []);
+  const scheduleHudHide = useCallback(() => {
+    cancelHudHide();
+    hideTimerRef.current = setTimeout(() => {
+      hideTimerRef.current = null;
+      if (!mouseOverHudRef.current && !isPausedRef.current) setHudVisible(false);
+    }, HUD_AUTO_HIDE_MS);
+  }, [cancelHudHide]);
+
+  const onStageMouseMove = () => {
+    setHudVisible(true);
+    scheduleHudHide();
+  };
+  const onHudMouseEnter = () => {
+    mouseOverHudRef.current = true;
+    cancelHudHide();
+  };
+  const onHudMouseLeave = () => {
+    mouseOverHudRef.current = false;
+    scheduleHudHide();
+  };
+  // Duplo clique no vídeo alterna a tela cheia (além de Esc e do botão).
+  const onViewportDoubleClick = () => {
+    if (!canFullscreen) return;
+    toggleFullscreen();
+  };
+
+  // Ciclo de vida do HUD na tela cheia: entrar volta as faixas visíveis e
+  // agenda o auto-hide; sair limpa o timer pendente.
+  useEffect(() => {
+    if (!isFullscreen) {
+      cancelHudHide();
+      mouseOverHudRef.current = false;
+      return;
+    }
+    setHudVisible(true);
+    scheduleHudHide();
+    return cancelHudHide;
+  }, [isFullscreen, cancelHudHide, scheduleHudHide]);
+
+  // Mídia pausada segura o HUD visível; ao retomar, o auto-hide recomeça a
+  // contar a partir de agora.
+  useEffect(() => {
+    if (!isFullscreen) return;
+    if (isPaused) {
+      cancelHudHide();
+      setHudVisible(true);
+    } else {
+      scheduleHudHide();
+    }
+  }, [isPaused, isFullscreen, cancelHudHide, scheduleHudHide]);
 
   // O slider absoluto só faz sentido com duração conhecida; ao vivo com DVR
   // (seekable sem duração) mantém apenas os saltos relativos ±10s. Em erro os
@@ -304,6 +398,19 @@ export function PlayerPanel({
     (seekEnabled || state?.durationSec != null);
   // Tela cheia só com mídia ativa: sem nada tocando não há o que ampliar.
   const canFullscreen = mediaActive && status !== 'error' && status !== 'ended';
+  // Feedback de pré/re-buffer (Marco 5, Ponto B): o selo de estado ganha o
+  // percentual reportado pelo motor durante 'buffering'.
+  const bufferingPercent = state?.bufferingPercent ?? null;
+  const statusText =
+    status === 'buffering' && bufferingPercent != null
+      ? `Bufferizando… ${Math.round(bufferingPercent)}%`
+      : STATUS_LABELS[status];
+  // Faixa do trecho já pré-carregado na barra de seek (posição + bufferedAheadSec).
+  const bufferStyle = bufferBandStyle(
+    state?.positionSec ?? 0,
+    state?.bufferedAheadSec ?? null,
+    state?.durationSec ?? null,
+  );
   const audioTracks = (state?.tracks ?? []).filter((track) => track.type === 'audio');
   const subTracks = (state?.tracks ?? []).filter((track) => track.type === 'sub');
   const selectedAudioId = audioTracks.find((track) => track.selected)?.id ?? null;
@@ -365,20 +472,217 @@ export function PlayerPanel({
         </button>
       </div>
 
-      {/* Viewport dedicada: o motor nativo (mpv) é embutido nesta região via
-          --wid; os bounds são sincronizados continuamente por setViewport.
+      {/* Player stage: container dedicado da viewport + HUD de tela cheia.
+          O mpv é uma janela owned sempre acima do renderer (restrição Win32),
+          então o HUD é dockado em faixas acima/abaixo do vídeo — nunca overlay
+          sobre ele. Com o HUD oculto as faixas saem do fluxo e o vídeo ocupa
+          100% do stage. O requestFullscreen() é chamado sobre o stage; o
+          ResizeObserver da viewport continua sincronizando as bounds do mpv.
           Sem mídia tocando, o placeholder amigável aparece dentro da caixa e
           o motor recebe visible: false para não cobrir o texto. */}
       <div
-        className={`player-viewport${isFullscreen ? ' fullscreen' : ''}`}
-        data-testid="player-viewport"
-        ref={viewportRef}
-        aria-label="Viewport do player"
+        className={`player-stage${isFullscreen ? ' fullscreen' : ''}`}
+        data-testid="player-stage"
+        ref={stageRef}
+        onMouseMove={onStageMouseMove}
       >
-        {viewportEmpty ? (
-          <p className="player-viewport-placeholder" data-testid="viewport-placeholder">
-            Selecione um item no catálogo — duplo clique ou Enter para reproduzir
-          </p>
+        {isFullscreen && hudVisible ? (
+          <div
+            className="player-stage-hud player-stage-hud-top"
+            data-testid="hud-top"
+            onMouseEnter={onHudMouseEnter}
+            onMouseLeave={onHudMouseLeave}
+          >
+            <span className="hud-title" data-testid="hud-title">
+              {state?.currentTitle ?? selected?.title ?? ''}
+            </span>
+            <span className="hud-status-group">
+              <span className={`player-status-badge status-${status}`} data-testid="hud-status">
+                {statusText}
+              </span>
+              {showLiveBadge ? (
+                <span className="player-live" data-testid="hud-live">
+                  Ao vivo
+                </span>
+              ) : null}
+            </span>
+            {showClock ? (
+              <span className="player-time" data-testid="hud-clock">
+                {formatSeconds(state?.positionSec ?? 0)}
+                {state?.durationSec != null ? ` / ${formatSeconds(state.durationSec)}` : ''}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+        <div
+          className="player-viewport"
+          data-testid="player-viewport"
+          ref={viewportRef}
+          aria-label="Viewport do player"
+          onDoubleClick={onViewportDoubleClick}
+        >
+          {viewportEmpty ? (
+            <p className="player-viewport-placeholder" data-testid="viewport-placeholder">
+              Selecione um item no catálogo — duplo clique ou Enter para reproduzir
+            </p>
+          ) : null}
+        </div>
+        {isFullscreen && hudVisible ? (
+          <div
+            className="player-stage-hud player-stage-hud-bottom"
+            data-testid="hud-bottom"
+            onMouseEnter={onHudMouseEnter}
+            onMouseLeave={onHudMouseLeave}
+          >
+            {showSeekBar ? (
+              <span className="seek-track hud-seek-track">
+                {bufferStyle != null ? (
+                  <span
+                    className="seek-buffer-band"
+                    data-testid="hud-seek-buffer-band"
+                    style={bufferStyle}
+                    aria-hidden="true"
+                  />
+                ) : null}
+                <input
+                  type="range"
+                  min={0}
+                  max={state?.durationSec ?? 0}
+                  step={1}
+                  data-testid="hud-seek-slider"
+                  aria-label="Posição da reprodução"
+                  value={seekDrag ?? Math.min(state?.positionSec ?? 0, state?.durationSec ?? 0)}
+                  onChange={(event) => setSeekDrag(Number(event.target.value))}
+                  onPointerUp={() => {
+                    if (seekDrag != null) commitSeek(seekDrag);
+                  }}
+                  onKeyUp={() => {
+                    if (seekDrag != null) commitSeek(seekDrag);
+                  }}
+                  onBlur={() => {
+                    if (seekDrag != null) commitSeek(seekDrag);
+                  }}
+                />
+              </span>
+            ) : null}
+            {showSeekControls ? (
+              <>
+                <button
+                  type="button"
+                  data-testid="hud-seek-back-btn"
+                  aria-label="Voltar 10 segundos"
+                  onClick={() => void run(() => bridge.player.seek(-10, 'relative'))}
+                >
+                  −10s
+                </button>
+                <button
+                  type="button"
+                  data-testid="hud-seek-forward-btn"
+                  aria-label="Avançar 10 segundos"
+                  onClick={() => void run(() => bridge.player.seek(10, 'relative'))}
+                >
+                  +10s
+                </button>
+              </>
+            ) : null}
+            <button
+              type="button"
+              data-testid="hud-play-btn"
+              disabled={!isPlaying && !isPaused}
+              onClick={() => void run(() => (isPaused ? bridge.player.resume() : bridge.player.pause()))}
+            >
+              {isPaused ? 'Retomar' : 'Pausar'}
+            </button>
+            <label className="field hud-volume-field">
+              <span>Volume</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                data-testid="hud-volume-slider"
+                aria-label="Volume"
+                value={volumeDrag ?? state?.volume ?? 80}
+                onChange={(event) => setVolumeDrag(Number(event.target.value))}
+                onPointerUp={() => {
+                  if (volumeDrag != null) commitVolume(volumeDrag);
+                }}
+                onKeyUp={() => {
+                  if (volumeDrag != null) commitVolume(volumeDrag);
+                }}
+                onBlur={() => {
+                  if (volumeDrag != null) commitVolume(volumeDrag);
+                }}
+              />
+            </label>
+            <label className="field checkbox-field">
+              <input
+                type="checkbox"
+                data-testid="hud-mute-toggle"
+                aria-label="Mudo"
+                checked={state?.muted ?? false}
+                onChange={(event) => void run(() => bridge.player.setMuted(event.target.checked))}
+              />
+              <span>Mudo</span>
+            </label>
+            {audioTracks.length > 0 ? (
+              <label className="field">
+                <span>Áudio</span>
+                <select
+                  data-testid="hud-audio-select"
+                  aria-label="Faixa de áudio"
+                  value={selectedAudioId != null ? String(selectedAudioId) : ''}
+                  onChange={(event) =>
+                    void run(() =>
+                      bridge.player.selectTrack(
+                        'audio',
+                        event.target.value === '' ? null : Number(event.target.value),
+                      ),
+                    )
+                  }
+                >
+                  {selectedAudioId == null ? <option value="">Sem faixa</option> : null}
+                  {audioTracks.map((track) => (
+                    <option key={track.id} value={String(track.id)}>
+                      {trackLabel(track)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            {subTracks.length > 0 ? (
+              <label className="field">
+                <span>Legenda</span>
+                <select
+                  data-testid="hud-sub-select"
+                  aria-label="Faixa de legenda"
+                  value={selectedSubId != null ? String(selectedSubId) : ''}
+                  onChange={(event) =>
+                    void run(() =>
+                      bridge.player.selectTrack(
+                        'sub',
+                        event.target.value === '' ? null : Number(event.target.value),
+                      ),
+                    )
+                  }
+                >
+                  <option value="">Desligadas</option>
+                  {subTracks.map((track) => (
+                    <option key={track.id} value={String(track.id)}>
+                      {trackLabel(track)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            <button
+              type="button"
+              className="hud-exit-btn"
+              data-testid="hud-exit-btn"
+              onClick={toggleFullscreen}
+            >
+              Sair da tela cheia
+            </button>
+          </div>
         ) : null}
       </div>
 
@@ -508,7 +812,7 @@ export function PlayerPanel({
       <div className="player-status-row" data-testid="player-status-row">
         <div className="player-status" data-testid="player-status-bar" role="status" aria-live="polite">
           <span className={`player-status-badge status-${status}`} data-testid="player-status">
-            {STATUS_LABELS[status]}
+            {statusText}
           </span>
           {showLiveBadge ? (
             <span className="player-live" data-testid="player-live">
@@ -572,25 +876,35 @@ export function PlayerPanel({
       {showSeekControls ? (
         <div className="player-seek">
           {showSeekBar ? (
-            <input
-              type="range"
-              min={0}
-              max={state?.durationSec ?? 0}
-              step={1}
-              data-testid="seek-slider"
-              aria-label="Posição da reprodução"
-              value={seekDrag ?? Math.min(state?.positionSec ?? 0, state?.durationSec ?? 0)}
-              onChange={(event) => setSeekDrag(Number(event.target.value))}
-              onPointerUp={() => {
-                if (seekDrag != null) commitSeek(seekDrag);
-              }}
-              onKeyUp={() => {
-                if (seekDrag != null) commitSeek(seekDrag);
-              }}
-              onBlur={() => {
-                if (seekDrag != null) commitSeek(seekDrag);
-              }}
-            />
+            <span className="seek-track">
+              {bufferStyle != null ? (
+                <span
+                  className="seek-buffer-band"
+                  data-testid="seek-buffer-band"
+                  style={bufferStyle}
+                  aria-hidden="true"
+                />
+              ) : null}
+              <input
+                type="range"
+                min={0}
+                max={state?.durationSec ?? 0}
+                step={1}
+                data-testid="seek-slider"
+                aria-label="Posição da reprodução"
+                value={seekDrag ?? Math.min(state?.positionSec ?? 0, state?.durationSec ?? 0)}
+                onChange={(event) => setSeekDrag(Number(event.target.value))}
+                onPointerUp={() => {
+                  if (seekDrag != null) commitSeek(seekDrag);
+                }}
+                onKeyUp={() => {
+                  if (seekDrag != null) commitSeek(seekDrag);
+                }}
+                onBlur={() => {
+                  if (seekDrag != null) commitSeek(seekDrag);
+                }}
+              />
+            </span>
           ) : null}
           <button
             type="button"

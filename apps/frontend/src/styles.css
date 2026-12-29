@@ -701,9 +701,78 @@ button:focus-visible {
   border-radius: 10px;
 }
 
-.player-viewport.fullscreen {
+/* Player stage: container dedicado da viewport + HUD de tela cheia. O mpv é
+   uma janela owned sempre acima do renderer (restrição Win32), então o HUD é
+   dockado em faixas acima/abaixo do vídeo — quando oculto, as faixas saem do
+   fluxo e o vídeo ocupa 100% do stage. */
+.player-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.player-stage.fullscreen {
+  background: #000;
+}
+
+/* Fullscreen nativo: o stage preenche a tela e a viewport estica sem bordas. */
+.player-stage:fullscreen {
+  width: 100%;
+  height: 100%;
+  background: #000;
+}
+
+.player-stage:fullscreen .player-viewport,
+.player-stage.fullscreen .player-viewport {
+  aspect-ratio: auto;
+  flex: 1 1 auto;
+  min-height: 0;
   border: none;
   border-radius: 0;
+}
+
+/* Faixas do HUD de tela cheia (dockadas, nunca overlay sobre o vídeo). */
+.player-stage-hud {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  background: rgba(10, 12, 16, 0.82);
+  color: var(--text);
+}
+
+.player-stage-hud-top {
+  justify-content: space-between;
+}
+
+.player-stage-hud-bottom {
+  justify-content: center;
+}
+
+.hud-title {
+  font-weight: 600;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hud-status-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hud-volume-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hud-exit-btn {
+  flex-shrink: 0;
 }
 
 /* Placeholder amigável dentro da caixa do player quando nada está tocando
@@ -722,6 +791,11 @@ button:focus-visible {
 }
 
 /* Modo Teatro: o vídeo estica para ocupar a altura disponível do painel. */
+.player-panel.theater .player-stage {
+  flex: 1 1 auto;
+  min-height: 320px;
+}
+
 .player-panel.theater .player-viewport {
   aspect-ratio: auto;
   flex: 1 1 auto;
@@ -857,6 +931,35 @@ button:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* Trilho da barra de seek: acomoda a faixa do trecho pré-carregado atrás do
+   slider (posição atual + bufferedAheadSec sobre a duração). */
+.seek-track {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 160px;
+}
+
+.seek-track input[type='range'] {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  width: 100%;
+  padding: 0;
+}
+
+.seek-buffer-band {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent) 70%, transparent);
+  pointer-events: none;
+  z-index: 0;
 }
 
 .player-seek input[type='range'] {

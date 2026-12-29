@@ -1,0 +1,263 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EngineDiagnostics, MediaItem, PlayerState } from '@m3udeck/contracts';
+import { createMockBridge } from '../api/mock.js';
+import { PlayerPanel } from '../components/PlayerPanel.js';
+
+const ITEM: MediaItem = {
+  id: 'movie-1',
+  sourceId: 'src-demo',
+  title: 'Silenciosa Fronteira',
+  streamUrl: 'https://stream.demo.local/movies/1.mp4',
+  category: 'movie',
+  groupTitle: 'Ação',
+  isFavorite: false,
+};
+
+const DIAGNOSTICS: EngineDiagnostics = {
+  available: true,
+  binaryPath: 'C:\\Tools\\mpv\\mpv.exe',
+  version: 'mpv 0.39.0',
+  errorMessage: null,
+};
+
+function makeState(overrides: Partial<PlayerState> = {}): PlayerState {
+  return {
+    status: 'playing',
+    currentItemId: ITEM.id,
+    currentTitle: ITEM.title,
+    positionSec: 0,
+    durationSec: 3600,
+    volume: 80,
+    muted: false,
+    tracks: [],
+    errorMessage: null,
+    engineBinaryPath: DIAGNOSTICS.binaryPath,
+    ...overrides,
+  };
+}
+
+function renderPanel(state: PlayerState, selected: MediaItem | null = ITEM) {
+  const bridge = createMockBridge({ engineAvailable: true });
+  render(
+    <PlayerPanel
+      bridge={bridge}
+      selected={selected}
+      state={state}
+      diagnostics={DIAGNOSTICS}
+      onDiagnostics={vi.fn()}
+      theater={false}
+      onToggleTheater={vi.fn()}
+      playSignal={null}
+      fullscreenToggleRef={{ current: null }}
+    />,
+  );
+  return bridge;
+}
+
+/** Entrada em tela cheia via botão (o stub de fullscreen é síncrono). */
+function enterFullscreen(): void {
+  fireEvent.click(screen.getByTestId('fullscreen-btn'));
+}
+
+/** Avança os timers do auto-hide do HUD dentro do act(). */
+function advanceHudTimers(ms: number): void {
+  act(() => {
+    vi.advanceTimersByTime(ms);
+  });
+}
+
+describe('feedback de buffer na UI (Marco 5, Ponto B-FE)', () => {
+  it('status buffering com bufferingPercent mostra "Bufferizando… NN%"', () => {
+    renderPanel(makeState({ status: 'buffering', bufferingPercent: 42 }));
+    expect(screen.getByTestId('player-status')).toHaveTextContent('Bufferizando… 42%');
+  });
+
+  it('status buffering sem bufferingPercent mantém o rótulo simples', () => {
+    renderPanel(makeState({ status: 'buffering' }));
+    expect(screen.getByTestId('player-status')).toHaveTextContent('Bufferizando…');
+  });
+
+  it('faixa de buffer na seek: posição + bufferedAheadSec proporcionais à duração', () => {
+    renderPanel(makeState({ positionSec: 600, durationSec: 3600, bufferedAheadSec: 300 }));
+    const band = screen.getByTestId('seek-buffer-band');
+    const left = Number.parseFloat((band as HTMLElement).style.left);
+    const width = Number.parseFloat((band as HTMLElement).style.width);
+    expect(left).toBeCloseTo((600 / 3600) * 100, 3);
+    expect(width).toBeCloseTo((300 / 3600) * 100, 3);
+  });
+
+  it('faixa de buffer é limitada ao fim da duração (clamp em 100%)', () => {
+    renderPanel(makeState({ positionSec: 3500, durationSec: 3600, bufferedAheadSec: 300 }));
+    const band = screen.getByTestId('seek-buffer-band');
+    const left = Number.parseFloat((band as HTMLElement).style.left);
+    const width = Number.parseFloat((band as HTMLElement).style.width);
+    expect(left).toBeCloseTo((3500 / 3600) * 100, 3);
+    expect(left + width).toBeCloseTo(100, 3);
+  });
+
+  it('sem bufferedAheadSec não há faixa de buffer na seek', () => {
+    renderPanel(makeState({ positionSec: 600, durationSec: 3600 }));
+    expect(screen.queryByTestId('seek-buffer-band')).not.toBeInTheDocument();
+  });
+
+  it('ao vivo (sem duração) não mostra faixa de buffer nem slider absoluto', () => {
+    renderPanel(makeState({ durationSec: null, bufferedAheadSec: 120 }));
+    expect(screen.queryByTestId('seek-buffer-band')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('seek-slider')).not.toBeInTheDocument();
+  });
+});
+
+describe('HUD de tela cheia com auto-hide (Marco 5, Ponto E-FE)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('requestFullscreen é chamado sobre o player-stage e o HUD aparece', () => {
+    renderPanel(makeState({ positionSec: 18, currentTitle: 'Silenciosa Fronteira' }));
+    enterFullscreen();
+
+    const stage = screen.getByTestId('player-stage');
+    expect(document.fullscreenElement).toBe(stage);
+    expect(stage).toHaveClass('fullscreen');
+    expect(screen.getByTestId('hud-title')).toHaveTextContent('Silenciosa Fronteira');
+    expect(screen.getByTestId('hud-status')).toHaveTextContent('Reproduzindo');
+    expect(screen.getByTestId('hud-clock')).toHaveTextContent('0:18 / 1:00:00');
+    expect(screen.getByTestId('hud-exit-btn')).toBeInTheDocument();
+  });
+
+  it('HUD some após ~3s sem movimento do mouse e volta com movimento', () => {
+    renderPanel(makeState());
+    enterFullscreen();
+    expect(screen.getByTestId('hud-bottom')).toBeInTheDocument();
+
+    advanceHudTimers(2999);
+    expect(screen.getByTestId('hud-bottom')).toBeInTheDocument();
+    advanceHudTimers(1);
+    expect(screen.queryByTestId('hud-top')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('hud-bottom')).not.toBeInTheDocument();
+
+    // Qualquer movimento no stage volta a mostrar as faixas.
+    fireEvent.mouseMove(screen.getByTestId('player-stage'));
+    expect(screen.getByTestId('hud-bottom')).toBeInTheDocument();
+  });
+
+  it('mouse sobre as faixas do HUD segura o HUD visível', () => {
+    renderPanel(makeState());
+    enterFullscreen();
+
+    fireEvent.mouseEnter(screen.getByTestId('hud-bottom'));
+    advanceHudTimers(5000);
+    expect(screen.getByTestId('hud-bottom')).toBeInTheDocument();
+
+    // Saiu do HUD: o auto-hide volta a contar e esconde após 3s.
+    fireEvent.mouseLeave(screen.getByTestId('hud-bottom'));
+    advanceHudTimers(3000);
+    expect(screen.queryByTestId('hud-bottom')).not.toBeInTheDocument();
+  });
+
+  it('mídia pausada mantém o HUD visível mesmo após 3s', () => {
+    renderPanel(makeState({ status: 'paused' }));
+    enterFullscreen();
+    advanceHudTimers(5000);
+    expect(screen.getByTestId('hud-top')).toBeInTheDocument();
+    expect(screen.getByTestId('hud-bottom')).toBeInTheDocument();
+    // O botão de retomar aparece no lugar de Pausar.
+    expect(screen.getByTestId('hud-play-btn')).toHaveTextContent('Retomar');
+  });
+
+  it('botão "Sair da tela cheia" encerra o fullscreen e remove o HUD', () => {
+    renderPanel(makeState());
+    enterFullscreen();
+    expect(document.fullscreenElement).toBe(screen.getByTestId('player-stage'));
+
+    fireEvent.click(screen.getByTestId('hud-exit-btn'));
+    expect(document.fullscreenElement).toBeNull();
+    expect(screen.queryByTestId('hud-top')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('hud-bottom')).not.toBeInTheDocument();
+  });
+
+  it('duplo clique no vídeo alterna a tela cheia', () => {
+    renderPanel(makeState());
+    const viewport = screen.getByTestId('player-viewport');
+
+    fireEvent.doubleClick(viewport);
+    expect(document.fullscreenElement).toBe(screen.getByTestId('player-stage'));
+    expect(screen.getByTestId('hud-bottom')).toBeInTheDocument();
+
+    fireEvent.doubleClick(viewport);
+    expect(document.fullscreenElement).toBeNull();
+    expect(screen.queryByTestId('hud-bottom')).not.toBeInTheDocument();
+  });
+
+  it('HUD traz seek com faixa de buffer, ±10s, volume, mudo e faixas', () => {
+    renderPanel(
+      makeState({
+        positionSec: 600,
+        durationSec: 3600,
+        bufferedAheadSec: 300,
+        tracks: [
+          { id: 1, type: 'audio', title: 'Áudio PT-BR', selected: true },
+          { id: 2, type: 'sub', title: 'Legenda PT', selected: false },
+        ],
+      }),
+    );
+    enterFullscreen();
+
+    // Faixa de buffer presente na seek do HUD.
+    const band = screen.getByTestId('hud-seek-buffer-band');
+    expect(Number.parseFloat((band as HTMLElement).style.width)).toBeCloseTo(
+      (300 / 3600) * 100,
+      3,
+    );
+
+    expect(screen.getByTestId('hud-seek-slider')).toBeInTheDocument();
+    expect(screen.getByTestId('hud-seek-back-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('hud-seek-forward-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('hud-play-btn')).toHaveTextContent('Pausar');
+    expect(screen.getByTestId('hud-volume-slider')).toBeInTheDocument();
+    expect(screen.getByTestId('hud-mute-toggle')).toBeInTheDocument();
+    expect(screen.getByTestId('hud-audio-select')).toBeInTheDocument();
+    expect(screen.getByTestId('hud-sub-select')).toBeInTheDocument();
+  });
+
+  it('controles do HUD acionam o bridge (pausar, ±10s, mudo)', async () => {
+    const bridge = renderPanel(makeState());
+    const pauseSpy = vi.spyOn(bridge.player, 'pause');
+    const seekSpy = vi.spyOn(bridge.player, 'seek');
+    const muteSpy = vi.spyOn(bridge.player, 'setMuted');
+    enterFullscreen();
+
+    fireEvent.click(screen.getByTestId('hud-play-btn'));
+    expect(pauseSpy).toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('hud-seek-forward-btn'));
+    fireEvent.click(screen.getByTestId('hud-seek-back-btn'));
+    expect(seekSpy).toHaveBeenNthCalledWith(1, 10, 'relative');
+    expect(seekSpy).toHaveBeenNthCalledWith(2, -10, 'relative');
+
+    fireEvent.click(screen.getByTestId('hud-mute-toggle'));
+    expect(muteSpy).toHaveBeenCalledWith(true);
+  });
+
+  it('selo "Ao vivo" aparece no HUD quando seekable=false', () => {
+    renderPanel(makeState({ seekable: false, durationSec: null }));
+    enterFullscreen();
+    expect(screen.getByTestId('hud-live')).toHaveTextContent('Ao vivo');
+    expect(screen.queryByTestId('hud-seek-slider')).not.toBeInTheDocument();
+  });
+
+  it('sair do fullscreen limpa o timer de auto-hide pendente', () => {
+    renderPanel(makeState());
+    enterFullscreen();
+    fireEvent.click(screen.getByTestId('hud-exit-btn'));
+    // Sem timer pendente: avançar não deve lançar nem recriar o HUD.
+    advanceHudTimers(10_000);
+    expect(screen.queryByTestId('hud-top')).not.toBeInTheDocument();
+    expect(screen.getByTestId('player-stage')).not.toHaveClass('fullscreen');
+  });
+});
