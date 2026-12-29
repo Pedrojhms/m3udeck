@@ -9,6 +9,8 @@ import {
   INVALID_BINARY_MESSAGE,
   MISSING_BINARY_MESSAGE,
   MpvPlayerEngine,
+  sanitizeLogText,
+  summarizeLogReason,
   type IPlayerEngine,
 } from './player-engine.js';
 import type { IpcClient, IpcEvent } from './mpv-ipc.js';
@@ -1080,8 +1082,9 @@ describe('MpvPlayerEngine', () => {
       path.join(logDir, `mpv-${process.pid}-1.log`),
     );
     expect(args).toContain('--msg-level=all=v');
-    // request_log_messages é assinado após o connect
-    expect(lastServer(harness).commands).toContainEqual(['request_log_messages', true, 'v', 'v', 0]);
+    // request_log_messages é assinado após o connect (aridade real validada
+    // no mpv 0.42 bundled: um argumento — probe t_62906c2a)
+    expect(lastServer(harness).commands).toContainEqual(['request_log_messages', 'info']);
     // log-message entra no ring buffer com URL/credencial mascaradas
     lastServer(harness).pushEvent({
       event: 'log-message',
@@ -1192,6 +1195,127 @@ describe('MpvPlayerEngine', () => {
     // posição ao vivo não polui o histórico: troca de item não grava nada
     await harness.engine.play({ itemId: 'movie-1', title: 'Filme', streamUrl: 'https://a.b/m.ts' });
     expect(harness.store.loadHistory()['live-1']).toBeUndefined();
+  });
+
+  // ------------------------------------------------------------ rodada 6 (t_62906c2a)
+
+  it('erro de reprodução: errorDetails da tentativa + motivo legível sanitizado', async () => {
+    const harness = await makeHarness();
+    await harness.engine.play({ itemId: 'movie-1', title: 'Filme', streamUrl: 'https://a.b/m.ts' });
+    const server = lastServer(harness);
+    server.pushEvent({ event: 'log-message', level: 'warn', prefix: 'ffmpeg', text: 'Too small packet size' });
+    server.pushEvent({ event: 'log-message', level: 'info', prefix: 'vd', text: 'linha info não entra no diagnóstico' });
+    server.pushEvent({
+      event: 'log-message',
+      level: 'error',
+      prefix: 'ffmpeg',
+      text: 'http://***.com/segredo/x.mp4: Server returned 404 Not Found',
+    });
+    server.pushEvent({ event: 'end-file', reason: 'error', file_error: 'Connection failed' });
+    await waitFor(() => harness.engine.getState().status === 'error');
+    const state = harness.engine.getState();
+    // motivo legível da linha mais recente (404), sem URL nem credencial
+    expect(state.errorMessage).toBe('Canal não encontrado no servidor (404)');
+    // file_error do mpv primeiro, depois os [error]/[warn] da tentativa
+    expect(state.errorDetails?.[0]).toBe('Connection failed');
+    expect(state.errorDetails).toContain('[error] ffmpeg [url] Server returned 404 Not Found');
+    expect(state.errorDetails).toContain('[warn] ffmpeg Too small packet size');
+    // nível info não entra no diagnóstico de erro
+    expect(state.errorDetails?.some((line) => line.includes('linha info'))).toBe(false);
+    const joined = state.errorDetails!.join('\n');
+    expect(joined).not.toContain('http://');
+    expect(joined).not.toContain('cred');
+  });
+
+  it('erro do item anterior não contamina o diagnóstico do atual', async () => {
+    const harness = await makeHarness();
+    await harness.engine.play({ itemId: 'a', title: 'A', streamUrl: 'https://a.b/a.ts' });
+    const first = lastServer(harness);
+    first.pushEvent({
+      event: 'log-message',
+      level: 'error',
+      prefix: 'ffmpeg',
+      text: 'Cannot open http://a.b/a.ts: 404',
+    });
+    first.pushEvent({ event: 'end-file', reason: 'error', file_error: 'Connection failed' });
+    await waitFor(() => harness.engine.getState().status === 'error');
+    expect(harness.engine.getState().errorDetails?.length).toBeGreaterThan(0);
+    // novo item: diagnóstico limpo — o erro anterior não aparece
+    await harness.engine.play({
+      itemId: 'b',
+      title: 'B',
+      streamUrl: 'https://a.b/b.ts',
+      headers: { userAgent: 'B/1.0' },
+    });
+    expect(harness.engine.getState().errorDetails).toBeUndefined();
+    expect(harness.engine.getState().errorMessage).toBeNull();
+    const second = lastServer(harness);
+    second.pushEvent({
+      event: 'log-message',
+      level: 'error',
+      prefix: 'stream',
+      text: 'Connection timed out after 10s',
+    });
+    second.pushEvent({ event: 'end-file', reason: 'error', file_error: 'Timeout' });
+    await waitFor(() => harness.engine.getState().status === 'error');
+    const state = harness.engine.getState();
+    expect(state.errorMessage).toBe('Timeout de rede ao conectar no canal');
+    expect(state.errorDetails?.every((line) => !line.includes('/a.ts'))).toBe(true);
+    expect(state.errorDetails).toContain('[error] stream Connection timed out after 10s');
+  });
+
+  it('summarizeLogReason: HTTP 410/429/458/5xx, reset, TLS, codec e .aria2', () => {
+    const reason = (text: string): string | null => summarizeLogReason([`[error] ffmpeg ${text}`]);
+    expect(reason('Server returned 410 Gone')).toBe('Canal removido do servidor (410)');
+    expect(reason('Server returned 429 Too Many Requests')).toBe(
+      'Muitas requisições ao servidor do canal (429)',
+    );
+    expect(reason('Server returned 458')).toBe('Servidor do canal limitou a conexão (458)');
+    expect(reason('Server returned 503 Service Unavailable')).toBe('Erro no servidor do canal (5xx)');
+    expect(reason('Server returned 500 Internal Server Error')).toBe('Erro no servidor do canal (5xx)');
+    expect(reason('Connection reset by peer')).toBe('Conexão reiniciada pelo servidor do canal');
+    expect(reason('SSL certificate problem')).toBe('Falha TLS/SSL na conexão com o canal');
+    expect(reason('Unsupported codec hevc')).toBe('Codec ou formato não suportado');
+    expect(reason('movie.mkv.aria2')).toBe(
+      'Arquivo vazio ou incompleto (download .aria2 não finalizado)',
+    );
+    expect(reason('No frame queued')).toBe('Fluxo de vídeo corrompido ou incompleto');
+    expect(reason('Cannot open file')).toBeNull();
+  });
+
+  it('summarizeLogReason: file_error do mpv como fallback sanitizado', () => {
+    expect(summarizeLogReason([], 'Cannot open http://x/y.ts')).toBe('Cannot open [url]');
+    expect(summarizeLogReason(['[error] curl ok'], 'Timeout')).toBe('Timeout');
+    expect(summarizeLogReason([], '')).toBeNull();
+    expect(summarizeLogReason([], null)).toBeNull();
+  });
+
+  it('summarizeLogReason: linha info não gera motivo (número solto ≠ 5xx)', () => {
+    // nitpick rodada 1: `\b5\d{2}\b` casa bitrate 512 kb/s em linha info
+    expect(
+      summarizeLogReason([
+        '[info] ffmpeg v: 1920x1080, bitrate 512 kb/s, 40588 bytes',
+        '[error] ffmpeg HTTP error 404 Not Found',
+      ]),
+    ).toBe('Canal não encontrado no servidor (404)');
+    expect(
+      summarizeLogReason(['[info] vo/gpu-next bitrate 512 kb/s, stream 500 ms'], null),
+    ).toBeNull();
+    expect(summarizeLogReason(['[info] Could not resolve hostname x'], null)).toBeNull();
+  });
+
+  it('sanitizeLogText: caminhos absolutos e tokens longos também são mascarados', () => {
+    expect(sanitizeLogText('Cannot open C:\\Users\\user\\video.mkv')).toBe('Cannot open [path]');
+    expect(sanitizeLogText('/home/user/media/filme.mp4 falhou')).toBe('[path] falhou');
+    expect(sanitizeLogText('login user:secret@host failed')).toBe('login [cred] failed');
+    expect(sanitizeLogText('token abcdefghijklmnopqrstuvwxyz0123456789ABCDEF negado')).toBe(
+      'token [token] negado',
+    );
+    expect(sanitizeLogText('sem segredos aqui')).toBe('sem segredos aqui');
+    // nitpick rodada 1: prefixo de subsistema não é caminho — não vira [path]
+    expect(sanitizeLogText('vo/gpu-next e application/vnd.mp4 ok')).toBe(
+      'vo/gpu-next e application/vnd.mp4 ok',
+    );
   });
 });
 
