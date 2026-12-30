@@ -34,16 +34,22 @@ http://stream.local/series-b
 `;
 
 /**
- * Fixture de regressão (BLOCKER rodada 1): fontes kind 'file' rodam o parser
- * com allowLocalPaths, então file:// e caminhos absolutos Windows/UNC/POSIX
- * chegam ao Store como streamUrl — a fronteira do gateway nunca os expõe.
+ * Fixture de regressão (BLOCKERs rodadas 1–2): fontes kind 'file' rodam o
+ * parser com allowLocalPaths, então file:// e caminhos absolutos
+ * Windows/UNC/POSIX chegam ao Store como streamUrl — e o parser aceita
+ * qualquer valor de tvg-logo para qualquer fonte. A fronteira do gateway
+ * nunca expõe nenhum desses valores (streamUrl nem tvgLogo).
  */
 const LOCAL_PATHS_M3U = `#EXTM3U
-#EXTINF:0 group-title="Locais",Arquivo Local
+#EXTINF:0 group-title="Locais" tvg-logo="file:///C:/Users/joe/Pictures/logo.png",Arquivo Local
 file:///C:/videos/arquivo.mkv
-#EXTINF:0 group-title="Locais",Caminho Windows
+#EXTINF:0 group-title="Locais" tvg-logo="C:\\logos\\x.png",Caminho Windows
 C:\\videos\\windows.mkv
-#EXTINF:0 group-title="Locais",HTTP Ok
+#EXTINF:0 group-title="Locais" tvg-logo="\\\\servidor\\share\\x.png",Caminho UNC
+\\\\servidor\\share\\unc.mkv
+#EXTINF:0 group-title="Locais" tvg-logo="/media/x.png",Caminho POSIX
+/media/posix.mkv
+#EXTINF:0 group-title="Locais" tvg-logo="http://x/logo.png",HTTP Ok
 http://stream.local/ok
 `;
 
@@ -438,12 +444,12 @@ describe('fronteira de URLs (ADR-004 §2): file:// e caminhos absolutos nunca sa
     await playlists.syncSource(source.id);
   });
 
-  it('/stream/:id responde 404 para file:// e caminho absoluto; http continua 200', async () => {
+  it('/stream/:id responde 404 para file:// e caminhos absolutos; http continua 200', async () => {
     const items = await catalogItems('?groupTitle=Locais');
-    expect(items).toHaveLength(3);
+    expect(items).toHaveLength(5);
     const byTitle = new Map(items.map((item) => [item.title, item]));
 
-    for (const title of ['Arquivo Local', 'Caminho Windows']) {
+    for (const title of ['Arquivo Local', 'Caminho Windows', 'Caminho UNC', 'Caminho POSIX']) {
       const item = byTitle.get(title)!;
       // Catálogo redige a URL não-streamável (nunca o valor cru).
       expect(item.streamUrl).toBe('');
@@ -457,13 +463,44 @@ describe('fronteira de URLs (ADR-004 §2): file:// e caminhos absolutos nunca sa
     expect(((await res.json()) as { url: string }).url).toBe('http://stream.local/ok');
   });
 
-  it('catálogo não vaza file:// nem caminhos absolutos em nenhum perfil', async () => {
+  it('catálogo não vaza file:// nem caminhos absolutos (streamUrl nem tvgLogo) em nenhum perfil', async () => {
     for (const profile of ['desktop', 'mobile', 'tv']) {
-      const items = await catalogItems(`?groupTitle=Locais&profile=${profile}`);
-      expect(items).toHaveLength(3);
-      for (const item of items) {
+      const res = await get(`/api/v1/catalog?groupTitle=Locais&profile=${profile}`);
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      const body = JSON.parse(text) as { items: MediaItem[] };
+      expect(body.items).toHaveLength(5);
+      for (const item of body.items) {
         expect(item.streamUrl === '' || /^https?:\/\//i.test(item.streamUrl)).toBe(true);
+        // tvgLogo: redigido para '' ou http(s) — nunca valor cru de disco.
+        expect(item.tvgLogo === '' || /^https?:\/\//i.test(item.tvgLogo ?? '')).toBe(true);
       }
+      // O valor cru nunca aparece em nenhum campo da resposta.
+      expect(text).not.toContain('file:///');
+      expect(text).not.toContain('C:\\');
+      expect(text).not.toContain('\\\\servidor');
+      expect(text).not.toContain('/media/');
+      expect(text).not.toContain('Users/joe');
     }
+  });
+
+  it('POST /catalog/:id/favorite também redige tvgLogo não-streamável', async () => {
+    const items = await catalogItems('?groupTitle=Locais');
+    const target = items.find((item) => item.title === 'Arquivo Local')!;
+    const res = await get(`/api/v1/catalog/${target.id}/favorite`, {
+      method: 'POST',
+      headers: { ...AUTH, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ favorite: true }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as MediaItem;
+    expect(body.streamUrl).toBe('');
+    expect(body.tvgLogo).toBe('');
+    // desfaz o favorito para não interferir em outros testes
+    await get(`/api/v1/catalog/${target.id}/favorite`, {
+      method: 'POST',
+      headers: { ...AUTH, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ favorite: false }),
+    });
   });
 });

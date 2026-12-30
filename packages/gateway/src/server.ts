@@ -21,7 +21,7 @@ import {
   projectItem,
   type GatewayProfile,
 } from './profiles.js';
-import { isStreamableUrl } from './urls.js';
+import { isStreamableUrl, redactStreamUrl } from './urls.js';
 import { jobView, SyncJobManager, type SyncJob } from './jobs.js';
 
 /** Dependências injetadas no gateway (mesmo core do Desktop, sem Electron). */
@@ -63,10 +63,14 @@ const CATEGORIES: readonly string[] = ['live', 'movie', 'series'];
  * Projeção BFF de um item de catálogo: URLs não-streamáveis (file://,
  * caminhos absolutos Windows/UNC/POSIX — fontes kind 'file' com
  * allowLocalPaths no core) são redigidas para string vazia; apenas
- * http:/https: sobrevivem à fronteira da LAN (ADR-004 §2).
+ * http:/https: sobrevivem à fronteira da LAN (ADR-004 §2). Vale para
+ * streamUrl e tvgLogo — o parser aceita qualquer valor de tvg-logo
+ * para qualquer tipo de fonte, então um logo file:// ou caminho
+ * absoluto vazaria nome de usuário e estrutura de disco pela LAN.
  */
 function projectCatalogItem(item: MediaItem, profile: GatewayProfile): MediaItem {
-  const exposed = isStreamableUrl(item.streamUrl) ? item : { ...item, streamUrl: '' };
+  const exposed: MediaItem = { ...item, streamUrl: redactStreamUrl(item.streamUrl) };
+  if (item.tvgLogo !== undefined) exposed.tvgLogo = redactStreamUrl(item.tvgLogo);
   return projectItem(exposed, profile);
 }
 

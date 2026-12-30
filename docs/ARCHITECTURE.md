@@ -77,14 +77,14 @@ não são registrados. Tipos compartilhados: `PlaylistSource`, `CatalogQuery`/`C
 
 ## 5. Playlists, parser e persistência (300k+ itens)
 
-- **Parser streaming** do Extended M3U (`apps/backend/src/parser/`): tolerante a
+- **Parser streaming** do Extended M3U (`packages/core/src/parser/`): tolerante a
   `#EXTINF`, `#EXTGRP`, `#EXTVLCOPT` (user-agent/referrer), BOM/CRLF e linhas malformadas
   (contabilizadas em `warningsCount`, nunca quebram a lista). Leitura incremental — o
   arquivo de 76 MB / ~290k entradas de `channels/` não é carregado inteiro em memória.
 - **Classificação** `live | movie | series` por tipo da fonte + heurística de
   `group-title`/nome (padrões `S01E01`, palavras-chave VOD, extensões), extraindo
   `seriesName`/`season`/`episode` quando existentes (ADR-002 §3).
-- **Store** (`apps/backend/src/store.ts`): catálogo, favoritos, histórico e preferências
+- **Store** (`packages/core/src/store.ts`, consumido pelo backend Desktop): catálogo, favoritos, histórico e preferências
   em **SQLite via `node:sqlite`** (backend primário, M3), com **fallback NDJSON legado**
   quando o runtime não expõe `node:sqlite` — mesma API nos dois modos. Indexação e
   consultas paginadas/streaming para listas 300k+ sem OOM no Main; deduplicação por ID

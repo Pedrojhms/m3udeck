@@ -2,9 +2,11 @@ import type { RemoteStreamOpener } from '@m3udeck/core';
 
 /**
  * Opener remoto de produção — implementação injetada no SyncService do Core
- * (ADR-004 §1: o Core não conhece rede nem HTTP). `fetch` com redirect
- * follow, user-agent fixo e timeout por chunk é responsabilidade do Core via
- * AbortSignal; aqui só a abertura da conexão e a leitura do corpo.
+ * (ADR-004 §1: o Core não conhece rede nem HTTP). O redirect follow, o
+ * user-agent fixo, o status não-OK (vira `Falha no download (<status>
+ * <statusText>)`) e os headers content-encoding/content-length (regra de
+ * totalBytes abaixo) são responsabilidade do opener; do Core fica apenas o
+ * timeout POR chunk, via AbortSignal repassado a `fetch`.
  *
  * `totalBytes` só é conhecido quando o servidor anuncia Content-Length e o
  * corpo não está comprimido: o fetch descomprime o corpo, mas o
