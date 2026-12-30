@@ -3,7 +3,6 @@ import type {
   EngineDiagnostics,
   IptvBridgeApi,
   MediaItem,
-  MediaTrack,
   PlayMediaRequest,
   PlayerState,
   PlayerStatus,
@@ -11,6 +10,7 @@ import type {
 import { usePlayerViewport } from '../hooks/usePlayerViewport.js';
 import { playRequestFor } from '../lib/playRequest.js';
 import { buildDiagnosticReport, deriveStreamErrorReason } from '../lib/streamError.js';
+import { PlayerControlsBar } from './PlayerControlsBar.js';
 
 /** Máximo de tentativas de reconexão ao vivo (espelha RECONNECT_MAX_ATTEMPTS do backend). */
 const RECONNECT_MAX_ATTEMPTS = 3;
@@ -73,14 +73,6 @@ function bufferBandStyle(
   return { left: `${left}%`, width: `${width}%` };
 }
 
-function trackLabel(track: MediaTrack): string {
-  const base = track.title ?? (track.type === 'audio' ? 'Faixa de áudio' : 'Legenda');
-  const lang = track.lang ? ` (${track.lang})` : '';
-  const codec = track.codec ? ` · ${track.codec}` : '';
-  const flag = track.forced ? ' · forçada' : track.isDefault ? ' · padrão' : '';
-  return `${base}${lang}${codec}${flag}`;
-}
-
 function sourceLabel(source: NonNullable<EngineDiagnostics['source']>): string {
   switch (source) {
     case 'configured':
@@ -114,9 +106,6 @@ export function PlayerPanel({
   // Valor local do seek durante o arraste: evita que o slider brigue com o
   // positionSec vindo do estado até o usuário soltar (commit no release).
   const [seekDrag, setSeekDrag] = useState<number | null>(null);
-  // Valor local do volume durante o arraste: o motor só recebe o valor no
-  // commit (release/keyup/blur), sem bombardear o IPC a cada pixel.
-  const [volumeDrag, setVolumeDrag] = useState<number | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   // Container dedicado da tela cheia: viewport + HUD dockado. O requestFullscreen
   // é chamado sobre o stage (a janela owned do mpv fica sempre acima do
@@ -149,7 +138,6 @@ export function PlayerPanel({
   const invalidBinary = diagnostics?.status === 'invalid_binary';
 
   const status = state?.status ?? 'idle';
-  const isPlaying = status === 'playing';
   const isPaused = status === 'paused';
   isPausedRef.current = isPaused;
   // `seekable` é a verdade do contrato; o fallback por duração cobre snapshots
@@ -275,12 +263,6 @@ export function PlayerPanel({
     void run(() => bridge.player.seek(value)).then(() => setSeekDrag(null));
   };
 
-  // Commit do volume no release do arraste: o motor só recebe o valor final,
-  // com feedback local se o motor recusar (erro junto dos controles).
-  const commitVolume = (value: number): void => {
-    void run(() => bridge.player.setVolume(value)).then(() => setVolumeDrag(null));
-  };
-
   // Fullscreen: o contrato não expõe canal IPC dedicado, então a UI usa a
   // Fullscreen API do renderer sobre o player-stage (viewport + HUD dockado);
   // os bounds seguem sincronizados via setViewport e o motor reposiciona a
@@ -356,8 +338,10 @@ export function PlayerPanel({
     scheduleHudHide();
   };
   // Duplo clique no vídeo alterna a tela cheia (além de Esc e do botão).
+  // Em tela cheia com mídia idle o duplo clique também sai (mesma regra do
+  // botão de sair e do atalho F).
   const onViewportDoubleClick = () => {
-    if (!canFullscreen) return;
+    if (!canFullscreen && !document.fullscreenElement) return;
     toggleFullscreen();
   };
 
@@ -427,20 +411,20 @@ export function PlayerPanel({
   // status — pré-buffer em 'loading' também mostra o número (decisão do
   // tech-lead na revisão rodada 1).
   const bufferingPercent = state?.bufferingPercent ?? null;
+  // Mídia pausada prioriza o selo "Pausado" sobre "Bufferizando… 100%"
+  // (FE-PLAYER-ICONS): com a mídia parada, o usuário precisa saber disso.
   const statusText =
-    bufferingPercent != null && bufferingPercent > 0
-      ? `Bufferizando… ${Math.round(bufferingPercent)}%`
-      : STATUS_LABELS[status];
+    status === 'paused'
+      ? STATUS_LABELS.paused
+      : bufferingPercent != null && bufferingPercent > 0
+        ? `Bufferizando… ${Math.round(bufferingPercent)}%`
+        : STATUS_LABELS[status];
   // Faixa do trecho já pré-carregado na barra de seek (posição + bufferedAheadSec).
   const bufferStyle = bufferBandStyle(
     state?.positionSec ?? 0,
     state?.bufferedAheadSec ?? null,
     state?.durationSec ?? null,
   );
-  const audioTracks = (state?.tracks ?? []).filter((track) => track.type === 'audio');
-  const subTracks = (state?.tracks ?? []).filter((track) => track.type === 'sub');
-  const selectedAudioId = audioTracks.find((track) => track.selected)?.id ?? null;
-  const selectedSubId = subTracks.find((track) => track.selected)?.id ?? null;
 
   // Feedback do "Copiar diagnóstico" some sozinha após 2s.
   const [copyFeedback, setCopyFeedback] = useState<'copied' | 'failed' | null>(null);
@@ -485,17 +469,6 @@ export function PlayerPanel({
     <aside className={`player-panel${theater ? ' theater' : ''}`} aria-label="Player">
       <div className="player-header">
         <h2>Player</h2>
-        <button
-          type="button"
-          className="theater-btn"
-          data-testid="theater-btn"
-          aria-pressed={theater}
-          aria-label={theater ? 'Sair do modo teatro' : 'Expandir para modo teatro'}
-          title="Modo teatro (T)"
-          onClick={onToggleTheater}
-        >
-          {theater ? 'Reduzir' : 'Expandir'}
-        </button>
       </div>
 
       {/* Player stage: container dedicado da viewport + HUD de tela cheia.
@@ -594,123 +567,31 @@ export function PlayerPanel({
                 />
               </span>
             ) : null}
-            {showSeekControls ? (
-              <>
-                <button
-                  type="button"
-                  data-testid="hud-seek-back-btn"
-                  aria-label="Voltar 10 segundos"
-                  onClick={() => void run(() => bridge.player.seek(-10, 'relative'))}
-                >
-                  −10s
-                </button>
-                <button
-                  type="button"
-                  data-testid="hud-seek-forward-btn"
-                  aria-label="Avançar 10 segundos"
-                  onClick={() => void run(() => bridge.player.seek(10, 'relative'))}
-                >
-                  +10s
-                </button>
-              </>
-            ) : null}
-            <button
-              type="button"
-              data-testid="hud-play-btn"
-              disabled={!isPlaying && !isPaused}
-              onClick={() => void run(() => (isPaused ? bridge.player.resume() : bridge.player.pause()))}
-            >
-              {isPaused ? 'Retomar' : 'Pausar'}
-            </button>
-            <label className="field hud-volume-field">
-              <span>Volume</span>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                data-testid="hud-volume-slider"
-                aria-label="Volume"
-                value={volumeDrag ?? state?.volume ?? 80}
-                onChange={(event) => setVolumeDrag(Number(event.target.value))}
-                onPointerUp={() => {
-                  if (volumeDrag != null) commitVolume(volumeDrag);
-                }}
-                onKeyUp={() => {
-                  if (volumeDrag != null) commitVolume(volumeDrag);
-                }}
-                onBlur={() => {
-                  if (volumeDrag != null) commitVolume(volumeDrag);
-                }}
-              />
-            </label>
-            <label className="field checkbox-field">
-              <input
-                type="checkbox"
-                data-testid="hud-mute-toggle"
-                aria-label="Mudo"
-                checked={state?.muted ?? false}
-                onChange={(event) => void run(() => bridge.player.setMuted(event.target.checked))}
-              />
-              <span>Mudo</span>
-            </label>
-            {audioTracks.length > 0 ? (
-              <label className="field">
-                <span>Áudio</span>
-                <select
-                  data-testid="hud-audio-select"
-                  aria-label="Faixa de áudio"
-                  value={selectedAudioId != null ? String(selectedAudioId) : ''}
-                  onChange={(event) =>
-                    void run(() =>
-                      bridge.player.selectTrack(
-                        'audio',
-                        event.target.value === '' ? null : Number(event.target.value),
-                      ),
-                    )
-                  }
-                >
-                  {selectedAudioId == null ? <option value="">Sem faixa</option> : null}
-                  {audioTracks.map((track) => (
-                    <option key={track.id} value={String(track.id)}>
-                      {trackLabel(track)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
-            {subTracks.length > 0 ? (
-              <label className="field">
-                <span>Legenda</span>
-                <select
-                  data-testid="hud-sub-select"
-                  aria-label="Faixa de legenda"
-                  value={selectedSubId != null ? String(selectedSubId) : ''}
-                  onChange={(event) =>
-                    void run(() =>
-                      bridge.player.selectTrack(
-                        'sub',
-                        event.target.value === '' ? null : Number(event.target.value),
-                      ),
-                    )
-                  }
-                >
-                  <option value="">Desligadas</option>
-                  {subTracks.map((track) => (
-                    <option key={track.id} value={String(track.id)}>
-                      {trackLabel(track)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
-            <button
-              type="button"
-              className="hud-exit-btn"
-              data-testid="hud-exit-btn"
-              onClick={toggleFullscreen}
-            >
-              Sair da tela cheia
-            </button>
+            {/* Barra unificada no HUD: mesmos controles da barra do painel com
+                prefixo hud- nos testids; o botão de tela cheia é "sair" e
+                mantém o testid essencial hud-exit-btn. Sem teatro no HUD (o
+                catálogo já está recolhido). No HUD o menu de faixas não abre
+                como popover absoluto (sairia da tela / cobriria a viewport):
+                flui como linha própria da barra (wrapper .tracks-menu-row +
+                .tracks-menu-flow). */}
+            <PlayerControlsBar
+              bridge={bridge}
+              state={state}
+              selected={selected}
+              missingBinary={missingBinary}
+              showSkipButtons={showSeekControls}
+              canFullscreen={mediaActive}
+              isFullscreen
+              theater={theater}
+              onToggleTheater={onToggleTheater}
+              onToggleFullscreen={toggleFullscreen}
+              onPlay={play}
+              run={run}
+              idPrefix="hud-"
+              fullscreenTestId="hud-exit-btn"
+              hideTheater
+              hud
+            />
           </div>
         ) : null}
       </div>
@@ -940,61 +821,26 @@ export function PlayerPanel({
               />
             </span>
           ) : null}
-          <button
-            type="button"
-            data-testid="seek-back-btn"
-            aria-label="Voltar 10 segundos"
-            onClick={() => void run(() => bridge.player.seek(-10, 'relative'))}
-          >
-            −10s
-          </button>
-          <button
-            type="button"
-            data-testid="seek-forward-btn"
-            aria-label="Avançar 10 segundos"
-            onClick={() => void run(() => bridge.player.seek(10, 'relative'))}
-          >
-            +10s
-          </button>
         </div>
       ) : null}
 
-      <div className="player-controls" data-testid="player-controls">
-        <button
-          type="button"
-          data-testid="play-btn"
-          disabled={!selected || missingBinary}
-          onClick={play}
-        >
-          Reproduzir
-        </button>
-        <button
-          type="button"
-          data-testid="pause-btn"
-          disabled={!isPlaying && !isPaused}
-          onClick={() => void run(() => (isPaused ? bridge.player.resume() : bridge.player.pause()))}
-        >
-          {isPaused ? 'Retomar' : 'Pausar'}
-        </button>
-        <button
-          type="button"
-          data-testid="stop-btn"
-          disabled={status === 'idle' || status === 'missing_binary'}
-          onClick={() => void run(() => bridge.player.stop())}
-        >
-          Parar
-        </button>
-        <button
-          type="button"
-          data-testid="fullscreen-btn"
-          disabled={!canFullscreen}
-          aria-pressed={isFullscreen}
-          aria-label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
-          onClick={toggleFullscreen}
-        >
-          {isFullscreen ? 'Sair' : 'Tela cheia'}
-        </button>
-      </div>
+      {/* Barra de controles unificada (FE-PLAYER-ICONS): play/pause por ícone,
+          ±10 s quando seekable, parar, volume+mute, faixas (popover), teatro e
+          tela cheia. Os erros de ação ficam logo abaixo. */}
+      <PlayerControlsBar
+        bridge={bridge}
+        state={state}
+        selected={selected}
+        missingBinary={missingBinary}
+        showSkipButtons={showSeekControls}
+        canFullscreen={canFullscreen}
+        isFullscreen={isFullscreen}
+        theater={theater}
+        onToggleTheater={onToggleTheater}
+        onToggleFullscreen={toggleFullscreen}
+        onPlay={play}
+        run={run}
+      />
 
       {/* Erros de ação (play/pause/seek/volume) ficam logo abaixo dos
           controles — nunca no rodapé fora da tela. */}
@@ -1003,86 +849,6 @@ export function PlayerPanel({
           {actionError}
         </p>
       ) : null}
-
-      {audioTracks.length > 0 ? (
-        <label className="field">
-          <span>Áudio</span>
-          <select
-            data-testid="audio-track-select"
-            aria-label="Faixa de áudio"
-            value={selectedAudioId != null ? String(selectedAudioId) : ''}
-            onChange={(event) =>
-              void run(() =>
-                bridge.player.selectTrack('audio', event.target.value === '' ? null : Number(event.target.value)),
-              )
-            }
-          >
-            {selectedAudioId == null ? <option value="">Sem faixa</option> : null}
-            {audioTracks.map((track) => (
-              <option key={track.id} value={String(track.id)}>
-                {trackLabel(track)}
-              </option>
-            ))}
-          </select>
-        </label>
-      ) : null}
-
-      {subTracks.length > 0 ? (
-        <label className="field">
-          <span>Legenda</span>
-          <select
-            data-testid="sub-track-select"
-            aria-label="Faixa de legenda"
-            value={selectedSubId != null ? String(selectedSubId) : ''}
-            onChange={(event) =>
-              void run(() =>
-                bridge.player.selectTrack('sub', event.target.value === '' ? null : Number(event.target.value)),
-              )
-            }
-          >
-            <option value="">Desligadas</option>
-            {subTracks.map((track) => (
-              <option key={track.id} value={String(track.id)}>
-                {trackLabel(track)}
-              </option>
-            ))}
-          </select>
-        </label>
-      ) : null}
-
-      <div className="player-volume">
-        <label className="field">
-          <span>Volume</span>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            data-testid="volume-slider"
-            aria-label="Volume"
-            value={volumeDrag ?? state?.volume ?? 80}
-            onChange={(event) => setVolumeDrag(Number(event.target.value))}
-            onPointerUp={() => {
-              if (volumeDrag != null) commitVolume(volumeDrag);
-            }}
-            onKeyUp={() => {
-              if (volumeDrag != null) commitVolume(volumeDrag);
-            }}
-            onBlur={() => {
-              if (volumeDrag != null) commitVolume(volumeDrag);
-            }}
-          />
-        </label>
-        <label className="field checkbox-field">
-          <input
-            type="checkbox"
-            data-testid="mute-toggle"
-            aria-label="Mudo"
-            checked={state?.muted ?? false}
-            onChange={(event) => void run(() => bridge.player.setMuted(event.target.checked))}
-          />
-          <span>Mudo</span>
-        </label>
-      </div>
       </div>
     </aside>
   );

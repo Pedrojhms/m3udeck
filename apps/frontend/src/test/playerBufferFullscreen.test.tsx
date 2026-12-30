@@ -1,7 +1,8 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EngineDiagnostics, MediaItem, PlayerState } from '@m3udeck/contracts';
 import { createMockBridge } from '../api/mock.js';
+import { usePlayerShortcuts } from '../hooks/usePlayerShortcuts.js';
 import { PlayerPanel } from '../components/PlayerPanel.js';
 
 const ITEM: MediaItem = {
@@ -86,6 +87,13 @@ describe('feedback de buffer na UI (Marco 5, Ponto B-FE)', () => {
   it('bufferingPercent 0 não troca o rótulo do status', () => {
     renderPanel(makeState({ status: 'playing', bufferingPercent: 0 }));
     expect(screen.getByTestId('player-status')).toHaveTextContent('Reproduzindo');
+  });
+
+  it('mídia pausada com bufferingPercent prioriza o selo "Pausado" (FE-PLAYER-ICONS)', () => {
+    renderPanel(makeState({ status: 'paused', bufferingPercent: 100 }));
+    const badge = screen.getByTestId('player-status');
+    expect(badge).toHaveTextContent('Pausado');
+    expect(badge).not.toHaveTextContent('Bufferizando');
   });
 
   it('faixa de buffer na seek: posição + bufferedAheadSec proporcionais à duração', () => {
@@ -181,8 +189,8 @@ describe('HUD de tela cheia com auto-hide (Marco 5, Ponto E-FE)', () => {
     advanceHudTimers(5000);
     expect(screen.getByTestId('hud-top')).toBeInTheDocument();
     expect(screen.getByTestId('hud-bottom')).toBeInTheDocument();
-    // O botão de retomar aparece no lugar de Pausar.
-    expect(screen.getByTestId('hud-play-btn')).toHaveTextContent('Retomar');
+    // O botão unificado mostra o ícone de retomar (aria-label PT-BR + atalho).
+    expect(screen.getByTestId('hud-play-btn')).toHaveAttribute('aria-label', 'Retomar (Espaço)');
   });
 
   it('botão "Sair da tela cheia" encerra o fullscreen e remove o HUD', () => {
@@ -205,6 +213,33 @@ describe('HUD de tela cheia com auto-hide (Marco 5, Ponto E-FE)', () => {
     expect(screen.getByTestId('hud-bottom')).toBeInTheDocument();
 
     fireEvent.doubleClick(viewport);
+    expect(document.fullscreenElement).toBeNull();
+    expect(screen.queryByTestId('hud-bottom')).not.toBeInTheDocument();
+  });
+
+  it('duplo clique sai da tela cheia mesmo com mídia idle (mesma regra do botão e do atalho F)', () => {
+    const bridge = createMockBridge({ engineAvailable: true });
+    const panel = (state: PlayerState) => (
+      <PlayerPanel
+        bridge={bridge}
+        selected={ITEM}
+        state={state}
+        diagnostics={DIAGNOSTICS}
+        onDiagnostics={vi.fn()}
+        theater={false}
+        onToggleTheater={vi.fn()}
+        playSignal={null}
+        fullscreenToggleRef={{ current: null }}
+      />
+    );
+    const { rerender } = render(panel(makeState()));
+    enterFullscreen();
+    expect(document.fullscreenElement).toBe(screen.getByTestId('player-stage'));
+
+    // Mídia cai para idle em tela cheia: canFullscreen=false, mas o duplo
+    // clique ainda deve sair (guard: !canFullscreen && !fullscreenElement).
+    rerender(panel(makeState({ status: 'idle' })));
+    fireEvent.doubleClick(screen.getByTestId('player-viewport'));
     expect(document.fullscreenElement).toBeNull();
     expect(screen.queryByTestId('hud-bottom')).not.toBeInTheDocument();
   });
@@ -233,11 +268,74 @@ describe('HUD de tela cheia com auto-hide (Marco 5, Ponto E-FE)', () => {
     expect(screen.getByTestId('hud-seek-slider')).toBeInTheDocument();
     expect(screen.getByTestId('hud-seek-back-btn')).toBeInTheDocument();
     expect(screen.getByTestId('hud-seek-forward-btn')).toBeInTheDocument();
-    expect(screen.getByTestId('hud-play-btn')).toHaveTextContent('Pausar');
+    expect(screen.getByTestId('hud-play-btn')).toHaveAttribute('aria-label', 'Pausar (Espaço)');
     expect(screen.getByTestId('hud-volume-slider')).toBeInTheDocument();
     expect(screen.getByTestId('hud-mute-toggle')).toBeInTheDocument();
-    expect(screen.getByTestId('hud-audio-select')).toBeInTheDocument();
-    expect(screen.getByTestId('hud-sub-select')).toBeInTheDocument();
+    // Faixas: botão de ícone que abre o popover (sem <select> largos).
+    expect(screen.getByTestId('hud-tracks-btn')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('hud-tracks-btn'));
+    expect(screen.getByTestId('hud-tracks-menu')).toBeInTheDocument();
+    expect(screen.getByTestId('hud-audio-track-option-1')).toBeInTheDocument();
+    expect(screen.getByTestId('hud-sub-track-option-2')).toBeInTheDocument();
+  });
+
+  it('no HUD o menu de faixas flui como linha da barra (a faixa inferior expande, não abre fora da tela)', () => {
+    renderPanel(
+      makeState({
+        tracks: [{ id: 1, type: 'audio', title: 'Áudio PT-BR', selected: true }],
+      }),
+    );
+    enterFullscreen();
+    fireEvent.click(screen.getByTestId('hud-tracks-btn'));
+    const menu = screen.getByTestId('hud-tracks-menu');
+    // Linha própria da barra unificada: o wrapper .tracks-menu-row (flex
+    // 0 0 100% + justify-content flex-end) ocupa a linha inteira e o menu
+    // (.tracks-menu-flow, position: static) flui dentro dele — a faixa
+    // inferior dockada expande e a viewport encolhe; o popover absoluto para
+    // BAIXO abriria fora da tela na borda inferior do monitor.
+    expect(menu).toHaveClass('tracks-menu-flow');
+    const row = menu.parentElement;
+    expect(row).toHaveClass('tracks-menu-row');
+    expect(row?.parentElement).toHaveClass('player-controls');
+    // O menu não fica dentro do wrap do botão (que só ancora o popover do painel).
+    expect(menu.closest('.tracks-wrap')).toBeNull();
+  });
+
+  it('hud-exit-btn permanece habilitado após Parar em tela cheia (idle)', () => {
+    const bridge = createMockBridge({ engineAvailable: true });
+    const { rerender } = render(
+      <PlayerPanel
+        bridge={bridge}
+        selected={ITEM}
+        state={makeState()}
+        diagnostics={DIAGNOSTICS}
+        onDiagnostics={vi.fn()}
+        theater={false}
+        onToggleTheater={vi.fn()}
+        playSignal={null}
+        fullscreenToggleRef={{ current: null }}
+      />,
+    );
+    enterFullscreen();
+    // Parar com a tela cheia aberta: status idle, mas o botão de sair do HUD
+    // é testid essencial e precisa continuar habilitado.
+    rerender(
+      <PlayerPanel
+        bridge={bridge}
+        selected={ITEM}
+        state={makeState({ status: 'idle', currentItemId: null })}
+        diagnostics={DIAGNOSTICS}
+        onDiagnostics={vi.fn()}
+        theater={false}
+        onToggleTheater={vi.fn()}
+        playSignal={null}
+        fullscreenToggleRef={{ current: null }}
+      />,
+    );
+    const exitBtn = screen.getByTestId('hud-exit-btn');
+    expect(exitBtn).toBeEnabled();
+    fireEvent.click(exitBtn);
+    expect(document.fullscreenElement).toBeNull();
   });
 
   it('controles do HUD acionam o bridge (pausar, ±10s, mudo)', async () => {
@@ -303,5 +401,54 @@ describe('HUD de tela cheia com auto-hide (Marco 5, Ponto E-FE)', () => {
     advanceHudTimers(10_000);
     expect(screen.queryByTestId('hud-top')).not.toBeInTheDocument();
     expect(screen.getByTestId('player-stage')).not.toHaveClass('fullscreen');
+  });
+});
+
+describe('atalho F sair da tela cheia com mídia idle (usePlayerShortcuts)', () => {
+  const idleState = makeState({ status: 'idle', currentItemId: null });
+
+  it('fora de tela cheia, F não entra em tela cheia sem mídia ativa', () => {
+    const onToggleFullscreen = vi.fn();
+    renderHook(() =>
+      usePlayerShortcuts(createMockBridge({ engineAvailable: true }), idleState, {
+        onToggleTheater: vi.fn(),
+        onToggleFullscreen,
+      }),
+    );
+    fireEvent.keyDown(window, { key: 'f' });
+    expect(onToggleFullscreen).not.toHaveBeenCalled();
+  });
+
+  it('em tela cheia com mídia idle, F sai (o botão de sair fica habilitado)', () => {
+    const onToggleFullscreen = vi.fn();
+    renderHook(() =>
+      usePlayerShortcuts(createMockBridge({ engineAvailable: true }), idleState, {
+        onToggleTheater: vi.fn(),
+        onToggleFullscreen,
+      }),
+    );
+    // Entra em tela cheia por fora (o botão do painel exige mídia ativa);
+    // o atalho precisa sair mesmo com status idle.
+    const stage = document.createElement('div');
+    document.body.appendChild(stage);
+    stage.requestFullscreen();
+    expect(document.fullscreenElement).toBe(stage);
+
+    fireEvent.keyDown(window, { key: 'f' });
+    expect(onToggleFullscreen).toHaveBeenCalledTimes(1);
+
+    document.body.removeChild(stage);
+  });
+
+  it('com mídia ativa, F continua alternando a tela cheia', () => {
+    const onToggleFullscreen = vi.fn();
+    renderHook(() =>
+      usePlayerShortcuts(createMockBridge({ engineAvailable: true }), makeState(), {
+        onToggleTheater: vi.fn(),
+        onToggleFullscreen,
+      }),
+    );
+    fireEvent.keyDown(window, { key: 'F' });
+    expect(onToggleFullscreen).toHaveBeenCalledTimes(1);
   });
 });

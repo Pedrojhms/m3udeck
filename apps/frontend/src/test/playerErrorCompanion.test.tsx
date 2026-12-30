@@ -200,7 +200,7 @@ describe('motivo resumido no bloco de erro', () => {
 
 describe('guarda de startPositionSec em itens live', () => {
   it('item ao vivo não envia startPositionSec mesmo com lastPositionSec', async () => {
-    const bridge = renderPanel(makeState(), LIVE);
+    const bridge = renderPanel(makeState({ status: 'idle', currentItemId: null }), LIVE);
     const playSpy = vi.spyOn(bridge.player, 'play');
     const user = userEvent.setup();
     await user.click(screen.getByTestId('play-btn'));
@@ -211,7 +211,7 @@ describe('guarda de startPositionSec em itens live', () => {
   });
 
   it('item VOD com última posição envia startPositionSec', async () => {
-    const bridge = renderPanel(makeState(), MOVIE);
+    const bridge = renderPanel(makeState({ status: 'idle', currentItemId: null }), MOVIE);
     const playSpy = vi.spyOn(bridge.player, 'play');
     const user = userEvent.setup();
     await user.click(screen.getByTestId('play-btn'));

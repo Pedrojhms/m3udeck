@@ -47,12 +47,12 @@ describe('painel do player', () => {
     });
     expect(screen.getByTestId('stop-btn')).toBeEnabled();
 
-    await user.click(screen.getByTestId('pause-btn'));
+    await user.click(screen.getByTestId('play-btn')); // unificado: pausa
     await waitFor(() => {
       expect(screen.getByTestId('player-status')).toHaveTextContent('Pausado');
     });
 
-    await user.click(screen.getByTestId('pause-btn')); // Retomar
+    await user.click(screen.getByTestId('play-btn')); // unificado: retoma
     await waitFor(() => {
       expect(screen.getByTestId('player-status')).toHaveTextContent('Reproduzindo');
     });
@@ -66,7 +66,7 @@ describe('painel do player', () => {
     const mute = screen.getByTestId('mute-toggle');
     await user.click(mute);
     await waitFor(() => {
-      expect(screen.getByTestId('mute-toggle')).toBeChecked();
+      expect(screen.getByTestId('mute-toggle')).toHaveAttribute('aria-pressed', 'true');
     });
 
     await user.click(screen.getByTestId('stop-btn'));

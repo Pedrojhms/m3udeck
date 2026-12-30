@@ -29,7 +29,7 @@ export interface PlayerShortcutActions {
 /**
  * Atalhos de teclado globais da reprodução:
  * - Espaço: pausa/retoma a mídia ativa;
- * - F: alterna tela cheia (com mídia ativa);
+ * - F: alterna tela cheia (sair é sempre possível; entrar exige mídia ativa);
  * - M: alterna mudo;
  * - ←/→: retrocede/avança 10s (quando seekable);
  * - ↑/↓: volume ±5%;
@@ -79,6 +79,16 @@ export function usePlayerShortcuts(
         return;
       }
 
+      // F: sair da tela cheia é sempre possível (inclusive com mídia idle
+      // após Parar — o botão de sair do HUD permanece habilitado); entrar
+      // exige mídia ativa, mesma regra do botão de tela cheia do painel.
+      if (key === 'f' || key === 'F') {
+        if (!mediaActive(state) && document.fullscreenElement == null) return;
+        event.preventDefault();
+        actions.onToggleFullscreen();
+        return;
+      }
+
       if (!mediaActive(state)) return;
 
       if (key === ' ' || key === 'Spacebar') {
@@ -89,11 +99,6 @@ export function usePlayerShortcuts(
         void (state != null && state.status === 'paused'
           ? bridge.player.resume()
           : bridge.player.pause());
-        return;
-      }
-      if (key === 'f' || key === 'F') {
-        event.preventDefault();
-        actions.onToggleFullscreen();
         return;
       }
       if (key === 'm' || key === 'M') {
