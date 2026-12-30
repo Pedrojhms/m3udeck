@@ -126,6 +126,17 @@ describe('CatalogService', () => {
     expect(catalog.toggleFavorite(id)).toEqual({ itemId: id, isFavorite: false });
   });
 
+  it('setFavorite é idempotente por estado (nitpick #6)', async () => {
+    await seed();
+    const id = catalog.query({ limit: 1 }).items[0]!.id;
+    expect(catalog.setFavorite(id, true)).toEqual({ itemId: id, isFavorite: true });
+    // Repetir o mesmo valor converge — não alterna como toggleFavorite.
+    expect(catalog.setFavorite(id, true)).toEqual({ itemId: id, isFavorite: true });
+    expect(catalog.setFavorite(id, false)).toEqual({ itemId: id, isFavorite: false });
+    expect(catalog.setFavorite(id, false)).toEqual({ itemId: id, isFavorite: false });
+    expect(catalog.query({ favoritesOnly: true }).total).toBe(0);
+  });
+
   it("filtra pelo rótulo '(Sem grupo)' devolvido por listGroups", async () => {
     const file = path.join(dir, 'sem-grupo.m3u');
     writeFileSync(

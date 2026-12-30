@@ -4,14 +4,15 @@ import { GatewayError } from './errors.js';
 
 /**
  * Middleware de autenticação Bearer: `Authorization: Bearer <token>` com
- * comparação em tempo constante. O token nunca é logado. Ausência de header,
- * esquema errado ou token divergente → 401 unauthorized.
+ * comparação em tempo constante. O esquema é case-insensitive (RFC 7235 §2.1:
+ * `bearer`/`BEARER` são válidos — nitpick #3 da review do M6). O token nunca é
+ * logado. Ausência de header, esquema errado ou token divergente → 401.
  */
 export function requireBearerToken(token: string): RequestHandler {
   const expected = Buffer.from(token, 'utf8');
   return (req, _res, next) => {
     const header = req.header('authorization') ?? '';
-    const match = /^Bearer (.+)$/.exec(header);
+    const match = /^bearer (.+)$/i.exec(header);
     if (!match) {
       next(new GatewayError('unauthorized', 'Authorization: Bearer <token> ausente ou malformado.'));
       return;

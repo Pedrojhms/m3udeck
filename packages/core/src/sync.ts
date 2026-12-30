@@ -78,7 +78,30 @@ export class SyncService {
     private readonly remote?: RemoteStreamOpener,
   ) {}
 
+  /**
+   * Lock por fonte (nitpick #9): syncs concorrentes da MESMA fonte são
+   * serializados — o segundo chamada espera o primeiro terminar antes de
+   * começar. Sem isso, o sync disparado pela UI do Desktop paralelizava com o
+   * do gateway para a mesma fonte (dois downloads/parse/replace simultâneos do
+   * mesmo source.id). Fontes diferentes continuam paralelas.
+   */
+  private readonly sourceLocks = new Map<string, Promise<unknown>>();
+
   async syncSource(source: PlaylistSource, options: SyncOptions = {}): Promise<SyncPlaylistResult> {
+    const previous = this.sourceLocks.get(source.id);
+    const current = (previous !== undefined ? previous.catch(() => undefined) : Promise.resolve())
+      .then(() => this.syncSourceNow(source, options));
+    this.sourceLocks.set(source.id, current);
+    try {
+      return await current;
+    } finally {
+      if (this.sourceLocks.get(source.id) === current) {
+        this.sourceLocks.delete(source.id);
+      }
+    }
+  }
+
+  private async syncSourceNow(source: PlaylistSource, options: SyncOptions): Promise<SyncPlaylistResult> {
     const startedAt = Date.now();
     try {
       let tempFile: string | null = null;

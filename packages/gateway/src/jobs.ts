@@ -120,12 +120,24 @@ export class SyncJobManager {
     this.estimates.delete(id);
   }
 
+  /**
+   * Nitpick #4: eviction só descarta jobs TERMINAIS (done|error), do mais
+   * antigo — um job queued|running nunca é descartado, senão a proteção do
+   * 429 (runningFor) some e um segundo sync da mesma fonte passa. Se todos
+   * os jobs retidos estão ativos, o mapa pode exceder MAX_JOBS temporariamente.
+   */
   private evictOverflow(): void {
     while (this.jobs.size > MAX_JOBS) {
-      const oldest = this.jobs.keys().next();
-      if (oldest.done) break;
-      this.jobs.delete(oldest.value);
-      this.estimates.delete(oldest.value);
+      let victim: string | null = null;
+      for (const [id, job] of this.jobs) {
+        if (job.state === 'done' || job.state === 'error') {
+          victim = id;
+          break;
+        }
+      }
+      if (victim === null) break;
+      this.jobs.delete(victim);
+      this.estimates.delete(victim);
     }
   }
 }

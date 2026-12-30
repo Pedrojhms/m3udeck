@@ -185,7 +185,10 @@ export function createGateway(deps: GatewayDeps): GatewayServer {
 
   v1.get(
     '/sources',
-    ah(async (_req, res) => {
+    ah(async (req, res) => {
+      // Nitpick #2: ?profile= validado em TODAS as rotas (antes só em
+      // /info e /catalog) — inválido é 400 em qualquer uma.
+      parseProfile(queryString(req, 'profile'));
       res.json({ items: deps.playlists.listSources() });
     }),
   );
@@ -236,6 +239,15 @@ export function createGateway(deps: GatewayDeps): GatewayServer {
         offset,
         limit,
       });
+      // Nitpick #5: teto do offset coerente com a paginação — limit limita o
+      // tamanho da página, offset não pode exceder o total do conjunto
+      // filtrado (começar além do fim é pedido inválido, não página vazia).
+      if (offset > page.total) {
+        throw new GatewayError(
+          'bad_request',
+          `Offset ${offset} excede o total ${page.total} do catálogo.`,
+        );
+      }
       res.json({
         items: page.items.map((item) => projectCatalogItem(item, profile)),
         total: page.total,
@@ -248,6 +260,7 @@ export function createGateway(deps: GatewayDeps): GatewayServer {
   v1.get(
     '/catalog/groups',
     ah(async (req, res) => {
+      parseProfile(queryString(req, 'profile')); // nitpick #2
       const categoryRaw = queryString(req, 'category');
       const category = categoryRaw === undefined ? undefined : parseCategory(categoryRaw);
       const groups = deps.catalog.listGroups(category, queryString(req, 'sourceId'));
@@ -267,11 +280,10 @@ export function createGateway(deps: GatewayDeps): GatewayServer {
       if (!item) {
         throw new GatewayError('not_found', `Item ${req.params.id ?? ''} não encontrado.`);
       }
-      const result = deps.catalog.toggleFavorite(item.id);
-      if (result.isFavorite !== body.favorite) {
-        // toggleFavorite alterna; garante o estado desejado no corpo.
-        deps.catalog.toggleFavorite(item.id);
-      }
+      // Nitpick #6: idempotente por estado — setFavorite escreve o estado
+      // desejado diretamente (dois toggles seguidos não são: um toggle
+      // concorrente entre eles era perdido e o estado final divergia).
+      deps.catalog.setFavorite(item.id, body.favorite);
       item.isFavorite = body.favorite;
       res.json(projectCatalogItem(item, profile));
     }),
@@ -310,6 +322,7 @@ export function createGateway(deps: GatewayDeps): GatewayServer {
   v1.get(
     '/stream/:id',
     ah(async (req, res) => {
+      parseProfile(queryString(req, 'profile')); // nitpick #2
       const mode = queryString(req, 'mode');
       if (mode !== undefined && mode !== 'direct') {
         throw new GatewayError('bad_request', 'Mode inválido: somente direct está disponível no v1.');

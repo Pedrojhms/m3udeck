@@ -186,4 +186,85 @@ describe('SyncService', () => {
     expect(persisted.lastSyncedAt).not.toBeNull();
     expect(persisted.itemCount).toBe(1);
   });
+
+  it('#9: syncs concorrentes da MESMA fonte são serializados pelo lock', async () => {
+    const events: string[] = [];
+    let n = 0;
+    const tracked = new SyncService(store, {
+      async openRemoteStream() {
+        const label = `${(n += 1)}`;
+        events.push(`start:${label}`);
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        events.push(`end:${label}`);
+        const bytes = new TextEncoder().encode(
+          ['#EXTM3U', '#EXTINF:-1,Canal', 'https://stream.example/x.m3u8'].join('\n'),
+        );
+        async function* body(): AsyncGenerator<Uint8Array> {
+          yield bytes;
+        }
+        return { body: body(), totalBytes: bytes.byteLength };
+      },
+    });
+    const source = baseSource({ location: 'https://example.com/x.m3u' });
+    store.saveSources([source]);
+    // UI do Desktop + gateway disparam syncs simultâneos da mesma fonte.
+    const [first, second] = await Promise.all([
+      tracked.syncSource(source),
+      tracked.syncSource(source),
+    ]);
+    expect(first.parsedCount).toBe(1);
+    expect(second.parsedCount).toBe(1);
+    // Serialização: o segundo sync só começa depois que o primeiro termina.
+    expect(events).toEqual(['start:1', 'end:1', 'start:2', 'end:2']);
+  });
+
+  it('#9: fontes diferentes continuam paralelas (lock é por fonte)', async () => {
+    const events: string[] = [];
+    let n = 0;
+    const tracked = new SyncService(store, {
+      async openRemoteStream() {
+        const label = `${(n += 1)}`;
+        events.push(`start:${label}`);
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        events.push(`end:${label}`);
+        const bytes = new TextEncoder().encode(
+          ['#EXTM3U', '#EXTINF:-1,Canal', 'https://stream.example/x.m3u8'].join('\n'),
+        );
+        async function* body(): AsyncGenerator<Uint8Array> {
+          yield bytes;
+        }
+        return { body: body(), totalBytes: bytes.byteLength };
+      },
+    });
+    const a = baseSource({ id: 'src-a', location: 'https://example.com/a.m3u' });
+    const b = baseSource({ id: 'src-b', location: 'https://example.com/b.m3u' });
+    store.saveSources([a, b]);
+    await Promise.all([tracked.syncSource(a), tracked.syncSource(b)]);
+    // Paralelismo: ambos os starts antes de qualquer end.
+    expect(events[0]).toMatch(/^start:/);
+    expect(events[1]).toMatch(/^start:/);
+    expect(events.slice(2).every((event) => event.startsWith('end:'))).toBe(true);
+  });
+
+  it('#9: falha em um sync não trava o lock da fonte (próximo sync roda)', async () => {
+    let fail = true;
+    const tracked = new SyncService(store, {
+      async openRemoteStream() {
+        if (fail) throw new Error('boom');
+        const bytes = new TextEncoder().encode(
+          ['#EXTM3U', '#EXTINF:-1,Canal', 'https://stream.example/x.m3u8'].join('\n'),
+        );
+        async function* body(): AsyncGenerator<Uint8Array> {
+          yield bytes;
+        }
+        return { body: body(), totalBytes: bytes.byteLength };
+      },
+    });
+    const source = baseSource({ location: 'https://example.com/x.m3u' });
+    store.saveSources([source]);
+    await expect(tracked.syncSource(source)).rejects.toThrow(/boom/);
+    fail = false;
+    const result = await tracked.syncSource(source);
+    expect(result.parsedCount).toBe(1);
+  });
 });

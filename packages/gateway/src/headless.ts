@@ -7,11 +7,11 @@
  *                          — default: ~/.m3udeck-gateway
  *   M3UDECK_GATEWAY_PORT   porta HTTP (default 8787)
  *   M3UDECK_GATEWAY_HOST   bind (default 0.0.0.0 — LAN consciente)
- *   M3UDECK_GATEWAY_TOKEN  token Bearer; quando ausente, um token é gerado e
- *                          impresso UMA vez no startup (não reaparece nos logs)
+ *   M3UDECK_GATEWAY_TOKEN  token Bearer; quando ausente, é carregado do
+ *                          arquivo persistido em dataDir (gateway-token) ou
+ *                          gerado e impresso UMA vez no startup
  *   M3UDECK_VERSION        versão exibida em GET /api/v1/info
  */
-import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -23,6 +23,7 @@ import {
   type RemoteStreamOpener,
 } from '@m3udeck/core';
 import { createGateway } from './server.js';
+import { loadOrGenerateToken } from './headless-token.js';
 
 const USER_AGENT = 'M3UDeck/0.2';
 
@@ -79,8 +80,11 @@ async function main(): Promise<void> {
   let token = process.env.M3UDECK_GATEWAY_TOKEN;
   let generatedToken = false;
   if (token === undefined || token === '') {
-    token = randomBytes(32).toString('hex');
-    generatedToken = true;
+    // Nitpick #1: sem persistência, cada restart gerava token novo e o
+    // pareamento quebrava — o token agora vive em dataDir/gateway-token.
+    const persisted = loadOrGenerateToken(dataDir);
+    token = persisted.token;
+    generatedToken = persisted.generated;
   }
 
   const store = new Store(dataDir);

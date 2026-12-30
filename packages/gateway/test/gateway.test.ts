@@ -504,3 +504,82 @@ describe('fronteira de URLs (ADR-004 §2): file:// e caminhos absolutos nunca sa
     });
   });
 });
+
+describe('nitpicks da review do M6-GW-BE (rodada 1)', () => {
+  it('#2: ?profile= inválido é 400 em /sources, /catalog/groups e /stream/:id', async () => {
+    await expectError(await get('/api/v1/sources?profile=bogus'), 'bad_request', 400);
+    await expectError(await get('/api/v1/catalog/groups?profile=bogus'), 'bad_request', 400);
+    const items = await catalogItems('?category=live');
+    const target = items[0]!;
+    await expectError(
+      await get(`/api/v1/stream/${target.id}?profile=bogus`),
+      'bad_request',
+      400,
+    );
+    // Profiles válidos seguem funcionando nas mesmas rotas.
+    expect((await get('/api/v1/sources?profile=desktop')).status).toBe(200);
+    expect((await get('/api/v1/catalog/groups?profile=tv')).status).toBe(200);
+    expect((await get(`/api/v1/stream/${target.id}?profile=tv`)).status).toBe(200);
+  });
+
+  it('#3: esquema Bearer é case-insensitive', async () => {
+    for (const scheme of ['bearer', 'BEARER', 'BeArEr']) {
+      const res = await fetch(`${base}/api/v1/info`, {
+        headers: { Authorization: `${scheme} ${TOKEN}` },
+      });
+      expect(res.status).toBe(200);
+    }
+    // Esquema errado continua 401.
+    await expectError(
+      await fetch(`${base}/api/v1/info`, { headers: { Authorization: `Basic ${TOKEN}` } }),
+      'unauthorized',
+      401,
+    );
+  });
+
+  it('#5: offset acima do total do catálogo é 400; offset no limite é página vazia', async () => {
+    // Total descoberto dinamicamente: outros describes sincronizam fontes
+    // extras, então o filtro fixo não pode assumir um total absoluto.
+    const movies = await catalogItems('?category=movie');
+    const total = movies.length;
+    expect(total).toBeGreaterThan(0);
+    await expectError(
+      await get(`/api/v1/catalog?category=movie&offset=${total + 1}`),
+      'bad_request',
+      400,
+    );
+    // offset == total é pedido válido (página vazia), não erro.
+    const res = await get(`/api/v1/catalog?category=movie&offset=${total}`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { items: MediaItem[]; total: number; offset: number };
+    expect(body.items).toHaveLength(0);
+    expect(body.total).toBe(total);
+    expect(body.offset).toBe(total);
+  });
+
+  it('#6: POST favorite é idempotente por estado (repetições convergem)', async () => {
+    const items = await catalogItems('?category=movie');
+    const target = items[0]!;
+    const post = (favorite: boolean) =>
+      get(`/api/v1/catalog/${target.id}/favorite`, {
+        method: 'POST',
+        headers: { ...AUTH, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ favorite }),
+      });
+    const first = await post(true);
+    expect(first.status).toBe(200);
+    expect(((await first.json()) as MediaItem).isFavorite).toBe(true);
+    // Repetir o mesmo POST não desliga: o estado converge para true.
+    const second = await post(true);
+    expect(((await second.json()) as MediaItem).isFavorite).toBe(true);
+    const favorites = await catalogItems('?favoritesOnly=true');
+    expect(favorites.map((item) => item.id)).toContain(target.id);
+    // Desligar também é idempotente.
+    const off1 = await post(false);
+    expect(((await off1.json()) as MediaItem).isFavorite).toBe(false);
+    const off2 = await post(false);
+    expect(((await off2.json()) as MediaItem).isFavorite).toBe(false);
+    const after = await catalogItems('?favoritesOnly=true');
+    expect(after.map((item) => item.id)).not.toContain(target.id);
+  });
+});

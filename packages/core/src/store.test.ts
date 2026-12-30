@@ -104,6 +104,19 @@ describe('Store', () => {
     expect(store.loadFavorites().has('x')).toBe(false);
   });
 
+  it('setFavorite é idempotente por estado (nitpick #6)', () => {
+    const store = makeStore();
+    store.replaceItemsForSource('s1', [item('a1', 's1', 'A1')]);
+    // Ligar duas vezes converge para ligado — sem o efeito alternado do toggle.
+    expect(store.setFavorite('a1', true)).toBe(true);
+    expect(store.setFavorite('a1', true)).toBe(true);
+    expect(store.loadFavorites().has('a1')).toBe(true);
+    // Desligar duas vezes converge para desligado.
+    expect(store.setFavorite('a1', false)).toBe(false);
+    expect(store.setFavorite('a1', false)).toBe(false);
+    expect(store.loadFavorites().has('a1')).toBe(false);
+  });
+
   it('findItemById faz lookup indexado e invalida ao substituir/remover (nitpick 6)', () => {
     const store = makeStore();
     store.replaceItemsForSource('s1', [item('a1', 's1', 'A1'), item('a2', 's1', 'A2')]);

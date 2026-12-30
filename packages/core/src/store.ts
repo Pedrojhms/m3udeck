@@ -1086,6 +1086,23 @@ export class Store {
     return favorites.has(itemId);
   }
 
+  /**
+   * Define o estado de favorito diretamente (idempotente por estado —
+   * nitpick #6 da review do M6): chamadas repetidas com o mesmo valor
+   * convergem para ele, sem a ambiguidade do toggle para chamadas
+   * concorrentes. Devolve o estado resultante.
+   */
+  setFavorite(itemId: string, favorite: boolean): boolean {
+    const favorites = this.loadFavorites();
+    if (favorite) {
+      favorites.add(itemId);
+    } else {
+      favorites.delete(itemId);
+    }
+    this.saveFavorites(favorites);
+    return favorites.has(itemId);
+  }
+
   loadHistory(): Record<string, HistoryRecord> {
     if (!existsSync(this.historyFile)) return {};
     try {

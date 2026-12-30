@@ -69,4 +69,14 @@ export class CatalogService {
     const isFavorite = this.store.toggleFavorite(itemId);
     return { itemId, isFavorite };
   }
+
+  /**
+   * Define o favorito no estado desejado (idempotente — nitpick #6): o POST
+   * do gateway usa este caminho em vez de dois toggles seguidos, que não são
+   * idempotentes sob chamada concorrente.
+   */
+  setFavorite(itemId: string, isFavorite: boolean): { itemId: string; isFavorite: boolean } {
+    const result = this.store.setFavorite(itemId, isFavorite);
+    return { itemId, isFavorite: result };
+  }
 }

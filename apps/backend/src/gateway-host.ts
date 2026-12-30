@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import type { GatewaySettings, GatewayStatus } from '@m3udeck/contracts';
 import type { CatalogService, PlaylistService, Store } from '@m3udeck/core';
-import { createGateway, type GatewayServer } from '@m3udeck/gateway';
+import type { GatewayServer } from '@m3udeck/gateway';
 
 /** Porta default do gateway (decisão fechada do card M6-GW-BE). */
 export const GATEWAY_DEFAULT_PORT = 8787;
@@ -111,6 +111,10 @@ export class GatewayHost {
   private async start(): Promise<void> {
     if (this.server !== null) return;
     this.lastError = null;
+    // Nitpick #8: o módulo do gateway (e o Express que ele carrega) só é
+    // importado no primeiro enable — o boot do app com o gateway desligado
+    // não paga o custo do import.
+    const { createGateway } = await import('@m3udeck/gateway');
     const server = createGateway({
       playlists: this.deps.playlists,
       catalog: this.deps.catalog,
@@ -147,15 +151,36 @@ export class GatewayHost {
     return status;
   }
 
-  /** URL de pareamento LAN: primeiro IPv4 não interno; null se não resolvido. */
+  /**
+   * URL de pareamento LAN: melhor interface IPv4 não interna — privada
+   * (10/192.168/172.16-31) e de nome físico vence interface virtual
+   * (vEthernet/WSL/VMware/Hyper-V…); null se não resolvido (nitpick #7).
+   */
   private lanUrl(): string | null {
-    for (const addresses of Object.values(networkInterfaces())) {
+    let best: { address: string; score: number } | null = null;
+    for (const [name, addresses] of Object.entries(networkInterfaces())) {
       for (const address of addresses ?? []) {
-        if (address.family === 'IPv4' && !address.internal) {
-          return `http://${address.address}:${this.settings.port}`;
+        if (address.family !== 'IPv4' || address.internal) continue;
+        const score =
+          (isPrivateIPv4(address.address) ? 2 : 0) +
+          (VIRTUAL_INTERFACE_PATTERN.test(name) ? 0 : 1);
+        if (best === null || score > best.score) {
+          best = { address: address.address, score };
         }
       }
     }
-    return null;
+    return best === null ? null : `http://${best.address}:${this.settings.port}`;
   }
+}
+
+/** Nomes de interface virtual/composta que raramente são a LAN de pareamento. */
+const VIRTUAL_INTERFACE_PATTERN =
+  /vethernet|wsl|vmware|virtualbox|hyper-v|loopback|pseudo|tap|tun|ppp|bridge/i;
+
+/** Faixas IPv4 privadas (RFC 1918). */
+function isPrivateIPv4(address: string): boolean {
+  if (/^10\./.test(address)) return true;
+  if (/^192\.168\./.test(address)) return true;
+  const match = /^172\.(\d+)\./.exec(address);
+  return match !== null && Number(match[1]) >= 16 && Number(match[1]) <= 31;
 }
