@@ -225,6 +225,8 @@ export class Store {
   private readonly db: DatabaseSync | null;
   /** Falso quando o SQLite embarcado não tem FTS5: busca cai no caminho LIKE. */
   private ftsEnabled = false;
+  /** Sonda de FTS5 memoizada por instância (ver fts5Available). */
+  private fts5Probe: boolean | undefined;
 
   constructor(dir: string) {
     this.dir = dir;
@@ -319,15 +321,24 @@ export class Store {
     }
   }
 
-  /** Sonda se o SQLite embarcado tem FTS5 (cria e derruba uma tabela virtual temporária). */
+  /**
+   * Sonda se o SQLite embarcado tem FTS5 (cria e derruba uma tabela virtual
+   * temporária). Memoizada por instância: ensureSchema chama migrateFromV0 e
+   * ensureFts no mesmo boot — sem cache a sonda rodaria duas vezes. O banco é
+   * aberto uma única vez no construtor (e nunca reaberto), então o resultado
+   * é estável para toda a vida da instância.
+   */
   private fts5Available(): boolean {
-    try {
-      this.db!.exec(`CREATE VIRTUAL TABLE temp.fts5_probe USING fts5(probe)`);
-      this.db!.exec('DROP TABLE temp.fts5_probe');
-      return true;
-    } catch {
-      return false;
+    if (this.fts5Probe === undefined) {
+      try {
+        this.db!.exec(`CREATE VIRTUAL TABLE temp.fts5_probe USING fts5(probe)`);
+        this.db!.exec('DROP TABLE temp.fts5_probe');
+        this.fts5Probe = true;
+      } catch {
+        this.fts5Probe = false;
+      }
     }
+    return this.fts5Probe;
   }
 
   /**

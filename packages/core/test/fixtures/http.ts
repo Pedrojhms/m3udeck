@@ -27,7 +27,12 @@ export function createFetchOpener(userAgent = 'iptv-core-test/0.1'): RemoteStrea
           ? parsedLength
           : undefined;
       // `response.body` é ReadableStream (web) — async-iterável em runtime.
-      const body = response.body as unknown as AsyncIterable<Uint8Array>;
+      // Corpo nulo (resposta 204/HEAD-like) vira stream vazio, como no opener
+      // de produção (apps/backend/src/remote-stream.ts).
+      const body: AsyncIterable<Uint8Array> =
+        response.body !== null
+          ? (response.body as unknown as AsyncIterable<Uint8Array>)
+          : (async function* empty() {})();
       return { body, totalBytes };
     },
   };

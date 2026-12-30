@@ -58,6 +58,10 @@ export interface RemoteStream {
  * modo headless injetam stubs.
  */
 export interface RemoteStreamOpener {
+  /**
+   * O opener DEVE respeitar o `signal`: o Core o aborta no timeout POR chunk
+   * (cada chunk reinicia o timer). Ignorá-lo desliga o timeout.
+   */
   openRemoteStream(location: string, signal: AbortSignal): Promise<RemoteStream>;
 }
 
@@ -80,11 +84,8 @@ export class SyncService {
       let tempFile: string | null = null;
       let stream: Readable;
       if (source.kind === 'url') {
-        if (this.remote === undefined) {
-          throw new Error(
-            'Fonte remota requer um RemoteStreamOpener injetado no SyncService (ADR-004 §1)',
-          );
-        }
+        // A checagem do opener injetado fica em downloadToTempFile — único
+        // ponto de uso; duplicá-la aqui só desincronizava as duas mensagens.
         tempFile = await this.downloadToTempFile(source, options);
         stream = createReadStream(tempFile, { encoding: 'utf8' });
       } else {
