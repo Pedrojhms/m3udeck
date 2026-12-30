@@ -19,3 +19,14 @@ export interface GatewayStatus {
   /** Último erro de bind/inicialização; null quando não há. */
   error: string | null;
 }
+
+/**
+ * Configuração do gateway persistida nas settings do Store (settings.json).
+ * O token é gerado no primeiro enable e rotacionado sob demanda; nunca é
+ * logado nem exposto além do IPC local.
+ */
+export interface GatewaySettings {
+  enabled: boolean;
+  port: number;
+  token: string;
+}

@@ -13,6 +13,7 @@
   "dependencies": {
     "@m3udeck/contracts": "*",
     "@m3udeck/core": "*",
+    "@m3udeck/gateway": "*",
     "electron-updater": "^6.8.11"
   },
   "devDependencies": {

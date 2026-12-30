@@ -1,0 +1,364 @@
+import { createServer } from 'node:http';
+import express, {
+  type Express,
+  type NextFunction,
+  type Request,
+  type RequestHandler,
+  type Response,
+} from 'express';
+import type {
+  MediaCategory,
+  PlaylistSource,
+  StreamHttpHeaders,
+} from '@m3udeck/contracts';
+import type { CatalogService, PlaylistService, Store } from '@m3udeck/core';
+import { GatewayError, sendError } from './errors.js';
+import { requireBearerToken } from './auth.js';
+import { GATEWAY_PROFILES, parseProfile, projectItem } from './profiles.js';
+import { jobView, SyncJobManager, type SyncJob } from './jobs.js';
+
+/** Dependências injetadas no gateway (mesmo core do Desktop, sem Electron). */
+export interface GatewayDeps {
+  playlists: PlaylistService;
+  catalog: CatalogService;
+  store: Store;
+  /** Token Bearer local (obrigatório; nunca é logado). */
+  token: string;
+  /** Porta desejada (0 = efêmera, para testes). */
+  port: number;
+  /** Endereço de bind (default `0.0.0.0` — bind consciente de LAN/firewall). */
+  host?: string;
+  /** Versão do app exibida em GET /api/v1/info. */
+  version: string;
+}
+
+/** Servidor gateway: factory + ciclo de vida de listen/close. */
+export interface GatewayServer {
+  /** Sobe o servidor e resolve a porta efetiva (0 → efêmera). */
+  listen(port?: number): Promise<number>;
+  /** Encerra o servidor, fechando conexões ativas. */
+  close(): Promise<void>;
+  readonly app: Express;
+}
+
+type AsyncHandler = (req: Request, res: Response, next: NextFunction) => Promise<void>;
+
+/** Envolve handler async e encaminha rejeições ao handler de erro do Express. */
+function ah(fn: AsyncHandler): RequestHandler {
+  return (req, res, next) => {
+    void fn(req, res, next).catch(next);
+  };
+}
+
+const CATEGORIES: readonly string[] = ['live', 'movie', 'series'];
+
+function parseCategory(value: string): MediaCategory {
+  if ((CATEGORIES as readonly string[]).includes(value)) return value as MediaCategory;
+  throw new GatewayError('bad_request', `Categoria inválida: ${value}. Use live|movie|series.`);
+}
+
+function queryString(req: Request, name: string): string | undefined {
+  const value = req.query[name];
+  if (value === undefined) return undefined;
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value) && value.length === 1 && typeof value[0] === 'string') return value[0];
+  throw new GatewayError('bad_request', `Parâmetro ${name} inválido.`);
+}
+
+function queryInt(
+  req: Request,
+  name: string,
+  opts: { min: number; max?: number; defaultValue: number },
+): number {
+  const raw = queryString(req, name);
+  if (raw === undefined || raw === '') return opts.defaultValue;
+  if (!/^\d+$/.test(raw)) {
+    throw new GatewayError('bad_request', `Parâmetro ${name} deve ser um inteiro >= ${opts.min}.`);
+  }
+  const value = Number.parseInt(raw, 10);
+  if (value < opts.min || (opts.max !== undefined && value > opts.max)) {
+    throw new GatewayError(
+      'bad_request',
+      `Parâmetro ${name} fora do intervalo (${opts.min}${opts.max !== undefined ? `..${opts.max}` : '+'}).`,
+    );
+  }
+  return value;
+}
+
+function queryBool(req: Request, name: string): boolean | undefined {
+  const raw = queryString(req, name);
+  if (raw === undefined || raw === '') return undefined;
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  throw new GatewayError('bad_request', `Parâmetro ${name} deve ser true|false.`);
+}
+
+/** date-time ISO-8601 aceito pelo contrato (schema MediaItem.lastWatchedAt). */
+function isValidDateTime(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/.test(value)) {
+    return false;
+  }
+  return !Number.isNaN(Date.parse(value));
+}
+
+/**
+ * Cria o servidor gateway/BFF sobre os serviços do core. Todas as rotas
+ * vivem em /api/v1 (exceto health, que é pública); autenticação Bearer é
+ * obrigatória em todo o resto. Nenhum endpoint expõe leitura arbitrária de
+ * disco ou file:// — só o catálogo, favoritos, histórico, sync e links de
+ * stream.
+ */
+export function createGateway(deps: GatewayDeps): GatewayServer {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '1mb' }));
+
+  const jobs = new SyncJobManager();
+  let actualPort = deps.port;
+
+  function findSource(id: string): PlaylistSource | undefined {
+    return deps.playlists.listSources().find((source) => source.id === id);
+  }
+
+  async function runSync(job: SyncJob, sourceId: string): Promise<void> {
+    jobs.markRunning(job.id);
+    try {
+      const result = await deps.playlists.syncSource(sourceId, {
+        onProgress: (progress) => jobs.onProgress(job.id, progress),
+      });
+      jobs.markDone(job.id, result.parsedCount);
+    } catch (error) {
+      jobs.markError(job.id, error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  const v1 = express.Router();
+
+  // Health é pública (sem token) — contrato: GET /api/v1/health.
+  v1.get('/health', (_req, res) => {
+    res.json({ status: 'ok' });
+  });
+
+  // Tudo abaixo exige Bearer token.
+  v1.use(requireBearerToken(deps.token));
+
+  v1.get(
+    '/info',
+    ah(async (req, res) => {
+      const profile = parseProfile(queryString(req, 'profile'));
+      res.json({
+        version: deps.version,
+        gateway: { port: actualPort, profile },
+        capabilities: {
+          profiles: [...GATEWAY_PROFILES],
+          sync: true,
+          favorite: true,
+          history: true,
+          stream: true,
+        },
+        status: 'ok',
+      });
+    }),
+  );
+
+  v1.get(
+    '/sources',
+    ah(async (_req, res) => {
+      res.json({ items: deps.playlists.listSources() });
+    }),
+  );
+
+  v1.post(
+    '/sources/:id/sync',
+    ah(async (req, res) => {
+      const id = req.params.id ?? '';
+      const source = findSource(id);
+      if (!source) {
+        throw new GatewayError('not_found', `Fonte ${id} não encontrada.`);
+      }
+      if (jobs.runningFor(source.id)) {
+        throw new GatewayError('rate_limited', 'Sync já em execução para esta fonte.');
+      }
+      const job = jobs.create(source.id, source.itemCount);
+      res.status(202).json(jobView(job));
+      void runSync(job, source.id);
+    }),
+  );
+
+  v1.get(
+    '/jobs/:id',
+    ah(async (req, res) => {
+      const job = jobs.get(req.params.id ?? '');
+      if (!job) {
+        throw new GatewayError('not_found', `Job ${req.params.id ?? ''} não encontrado.`);
+      }
+      res.json(jobView(job));
+    }),
+  );
+
+  v1.get(
+    '/catalog',
+    ah(async (req, res) => {
+      const profile = parseProfile(queryString(req, 'profile'));
+      const categoryRaw = queryString(req, 'category');
+      const category = categoryRaw === undefined ? undefined : parseCategory(categoryRaw);
+      const offset = queryInt(req, 'offset', { min: 0, defaultValue: 0 });
+      const limit = queryInt(req, 'limit', { min: 1, max: 500, defaultValue: 100 });
+      const page = deps.catalog.query({
+        category,
+        sourceId: queryString(req, 'sourceId'),
+        groupTitle: queryString(req, 'groupTitle'),
+        search: queryString(req, 'search'),
+        favoritesOnly: queryBool(req, 'favoritesOnly'),
+        recentOnly: queryBool(req, 'recentOnly'),
+        offset,
+        limit,
+      });
+      res.json({
+        items: page.items.map((item) => projectItem(item, profile)),
+        total: page.total,
+        offset: page.offset,
+        limit: page.limit,
+      });
+    }),
+  );
+
+  v1.get(
+    '/catalog/groups',
+    ah(async (req, res) => {
+      const categoryRaw = queryString(req, 'category');
+      const category = categoryRaw === undefined ? undefined : parseCategory(categoryRaw);
+      const groups = deps.catalog.listGroups(category, queryString(req, 'sourceId'));
+      res.json({ items: groups });
+    }),
+  );
+
+  v1.post(
+    '/catalog/:id/favorite',
+    ah(async (req, res) => {
+      const profile = parseProfile(queryString(req, 'profile'));
+      const body = req.body as { favorite?: unknown } | undefined;
+      if (!body || typeof body !== 'object' || typeof body.favorite !== 'boolean') {
+        throw new GatewayError('bad_request', 'Corpo inválido: esperado { "favorite": boolean }.');
+      }
+      const item = deps.store.findItemById(req.params.id ?? '');
+      if (!item) {
+        throw new GatewayError('not_found', `Item ${req.params.id ?? ''} não encontrado.`);
+      }
+      const result = deps.catalog.toggleFavorite(item.id);
+      if (result.isFavorite !== body.favorite) {
+        // toggleFavorite alterna; garante o estado desejado no corpo.
+        deps.catalog.toggleFavorite(item.id);
+      }
+      item.isFavorite = body.favorite;
+      res.json(projectItem(item, profile));
+    }),
+  );
+
+  v1.put(
+    '/history/:id',
+    ah(async (req, res) => {
+      const body = req.body as { lastWatchedAt?: unknown; lastPositionSec?: unknown } | undefined;
+      if (!body || typeof body !== 'object') {
+        throw new GatewayError('bad_request', 'Corpo inválido: esperado { lastWatchedAt, lastPositionSec? }.');
+      }
+      const { lastWatchedAt, lastPositionSec } = body;
+      if (typeof lastWatchedAt !== 'string' || !isValidDateTime(lastWatchedAt)) {
+        throw new GatewayError('bad_request', 'lastWatchedAt obrigatório (date-time ISO-8601).');
+      }
+      if (
+        lastPositionSec !== undefined &&
+        (typeof lastPositionSec !== 'number' || !Number.isFinite(lastPositionSec) || lastPositionSec < 0)
+      ) {
+        throw new GatewayError('bad_request', 'lastPositionSec deve ser um número >= 0.');
+      }
+      const item = deps.store.findItemById(req.params.id ?? '');
+      if (!item) {
+        throw new GatewayError('not_found', `Item ${req.params.id ?? ''} não encontrado.`);
+      }
+      deps.store.recordWatch(item.id, lastWatchedAt, lastPositionSec);
+      res.json(
+        lastPositionSec === undefined
+          ? { id: item.id, lastWatchedAt }
+          : { id: item.id, lastWatchedAt, lastPositionSec },
+      );
+    }),
+  );
+
+  v1.get(
+    '/stream/:id',
+    ah(async (req, res) => {
+      const mode = queryString(req, 'mode');
+      if (mode !== undefined && mode !== 'direct') {
+        throw new GatewayError('bad_request', 'Mode inválido: somente direct está disponível no v1.');
+      }
+      const item = deps.store.findItemById(req.params.id ?? '');
+      if (!item) {
+        throw new GatewayError('not_found', `Item ${req.params.id ?? ''} não encontrado.`);
+      }
+      const link: { id: string; url: string; mode: 'direct'; headers?: StreamHttpHeaders } = {
+        id: item.id,
+        url: item.streamUrl,
+        mode: 'direct',
+      };
+      if (item.headers) link.headers = item.headers;
+      res.json(link);
+    }),
+  );
+
+  app.use('/api/v1', v1);
+
+  // 404 JSON para qualquer rota desconhecida (contrato: shape Error, nunca HTML).
+  app.use((req, res) => {
+    sendError(res, 'not_found', `Rota não encontrada: ${req.method} ${req.path}.`);
+  });
+
+  // Handler central de erros: GatewayError → contrato; corpo JSON malformado
+  // ou grande demais → bad_request; resto → internal (sem vazar stack).
+  app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (error instanceof GatewayError) {
+      sendError(res, error.code, error.message);
+      return;
+    }
+    const err = error as { type?: string } | undefined;
+    if (err?.type === 'entity.parse.failed' || error instanceof SyntaxError) {
+      sendError(res, 'bad_request', 'Corpo JSON inválido.');
+      return;
+    }
+    if (err?.type === 'entity.too.large') {
+      sendError(res, 'bad_request', 'Corpo JSON grande demais (limite 1mb).');
+      return;
+    }
+    sendError(res, 'internal', 'Erro interno do gateway.');
+  });
+
+  const server = createServer(app);
+
+  async function listen(port?: number): Promise<number> {
+    const target = port ?? deps.port;
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error): void => {
+        server.removeListener('error', onError);
+        reject(error);
+      };
+      server.once('error', onError);
+      server.listen(target, deps.host ?? '0.0.0.0', () => {
+        server.removeListener('error', onError);
+        resolve();
+      });
+    });
+    const address = server.address();
+    actualPort = typeof address === 'object' && address !== null ? address.port : target;
+    return actualPort;
+  }
+
+  async function close(): Promise<void> {
+    if (!server.listening) return;
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+  }
+
+  return { app, listen, close };
+}

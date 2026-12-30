@@ -23,6 +23,7 @@ export default tseslint.config(
     files: [
       'packages/contracts/src/**/*.ts',
       'packages/core/**/*.ts',
+      'packages/gateway/**/*.ts',
       'apps/backend/**/*.{ts,mts,cts}',
     ],
     languageOptions: {

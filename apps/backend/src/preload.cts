@@ -1,7 +1,7 @@
 // Preload (sandboxed): compilado para CommonJS (.cjs) pelo tsconfig NodeNext.
 // Constants espelham `@m3udeck/contracts` (src/ipc.ts); a equivalência é verificada
 // pelo teste `ipc-constants.test.ts` para evitar divergência Main↔Preload.
-import type { IptvBridgeApi, PlayerState, PlaylistSyncProgress, UpdateStateChangedEvent } from '@m3udeck/contracts';
+import type { GatewayStatus, IptvBridgeApi, PlayerState, PlaylistSyncProgress, UpdateStateChangedEvent } from '@m3udeck/contracts';
 import { contextBridge, ipcRenderer } from 'electron';
 
 const IPTV_API_GLOBAL_KEY = 'iptvApi';
@@ -36,6 +36,11 @@ const IPC_CHANNELS = {
   PLAYER_STATE_CHANGED: 'iptv:player:state-changed',
   PLAYLIST_SYNC_PROGRESS: 'iptv:playlist:sync-progress',
   UPDATE_STATE_CHANGED: 'iptv:update:state-changed',
+  GATEWAY_GET_STATUS: 'iptv:gateway:get-status',
+  GATEWAY_SET_ENABLED: 'iptv:gateway:set-enabled',
+  GATEWAY_SET_PORT: 'iptv:gateway:set-port',
+  GATEWAY_ROTATE_TOKEN: 'iptv:gateway:rotate-token',
+  GATEWAY_STATE_CHANGED: 'iptv:gateway:state-changed',
 } as const;
 
 const api: IptvBridgeApi = {
@@ -105,6 +110,21 @@ const api: IptvBridgeApi = {
       ipcRenderer.on(IPC_CHANNELS.UPDATE_STATE_CHANGED, wrapped);
       return () => {
         ipcRenderer.removeListener(IPC_CHANNELS.UPDATE_STATE_CHANGED, wrapped);
+      };
+    },
+  },
+  gateway: {
+    getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.GATEWAY_GET_STATUS),
+    setEnabled: (enabled) => ipcRenderer.invoke(IPC_CHANNELS.GATEWAY_SET_ENABLED, enabled),
+    setPort: (port) => ipcRenderer.invoke(IPC_CHANNELS.GATEWAY_SET_PORT, port),
+    rotateToken: () => ipcRenderer.invoke(IPC_CHANNELS.GATEWAY_ROTATE_TOKEN),
+    onStateChanged: (listener) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, status: GatewayStatus): void => {
+        listener(status);
+      };
+      ipcRenderer.on(IPC_CHANNELS.GATEWAY_STATE_CHANGED, wrapped);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.GATEWAY_STATE_CHANGED, wrapped);
       };
     },
   },

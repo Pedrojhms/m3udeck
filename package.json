@@ -6,6 +6,7 @@
   "workspaces": [
     "packages/contracts",
     "packages/core",
+    "packages/gateway",
     "apps/backend",
     "apps/frontend"
   ],

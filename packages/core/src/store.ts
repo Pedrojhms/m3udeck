@@ -16,6 +16,7 @@ import { StringDecoder } from 'node:string_decoder';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type {
+  GatewaySettings,
   GroupSummary,
   MediaCategory,
   MediaItem,
@@ -46,6 +47,8 @@ export interface HistoryRecord {
 
 export interface PlayerSettings {
   mpvBinaryPath?: string | null;
+  /** Configuração do gateway/BFF local (ADR-004 §2); ausente = off por padrão. */
+  gateway?: GatewaySettings;
 }
 
 /** Filtro já preparado para a consulta SQL de catálogo (montado pelo CatalogService). */

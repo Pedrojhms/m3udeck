@@ -12,6 +12,7 @@ import type {
 import { CatalogService, PlaylistService } from '@m3udeck/core';
 import type { IPlayerEngine } from './player-engine.js';
 import type { UpdateService } from './update.js';
+import type { GatewayHost } from './gateway-host.js';
 
 export interface IpcDependencies {
   playlists: PlaylistService;
@@ -22,6 +23,11 @@ export interface IpcDependencies {
    * card T-PKG; sem ele os canais `iptv:update:*` ficam não registrados.
    */
   update?: UpdateService;
+  /**
+   * Gateway/BFF local (Marco 6, opt-in). Opcional: sem ele os canais
+   * `iptv:gateway:*` ficam não registrados e o gateway não sobe.
+   */
+  gateway?: GatewayHost;
   /**
    * Viewport do mpv (Marco 5/BUG-AUTOUPD): `UPDATE_STATE_CHANGED` é broadcast
    * para todas as janelas principais, pulando esta (ela não tem página).
@@ -178,5 +184,28 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     ipcMain.handle(IPC_CHANNELS.UPDATE_GET_STATE, () => update.getState());
     ipcMain.handle(IPC_CHANNELS.UPDATE_INSTALL, () => update.install());
     ipcMain.handle(IPC_CHANNELS.UPDATE_OPEN_RELEASE, () => update.openReleasePage());
+  }
+
+  // Gateway/BFF (Marco 6, opt-in): canais registrados apenas quando o host é
+  // injetado. O estado é broadcast para todas as janelas (a UI de Configurações
+  // pode não estar focada; a viewport do mpv não tem página de gateway).
+  const gateway = deps.gateway;
+  if (gateway !== undefined) {
+    gateway.onStateChanged((status) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        win.webContents.send(IPC_CHANNELS.GATEWAY_STATE_CHANGED, status);
+      }
+    });
+    ipcMain.handle(IPC_CHANNELS.GATEWAY_GET_STATUS, () => gateway.getStatus());
+    ipcMain.handle(IPC_CHANNELS.GATEWAY_SET_ENABLED, (_event, enabled: unknown) =>
+      gateway.setEnabled(assertBoolean(enabled, 'enabled')),
+    );
+    ipcMain.handle(IPC_CHANNELS.GATEWAY_SET_PORT, (_event, port: unknown) => {
+      if (typeof port !== 'number' || !Number.isInteger(port)) {
+        throw new Error('porta inválida');
+      }
+      return gateway.setPort(port);
+    });
+    ipcMain.handle(IPC_CHANNELS.GATEWAY_ROTATE_TOKEN, () => gateway.rotateToken());
   }
 }

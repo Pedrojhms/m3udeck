@@ -17,6 +17,7 @@ import { electronPlaylistDialogs } from './playlist-dialogs.js';
 import { createRemoteStreamOpener } from './remote-stream.js';
 import { UpdateService } from './update.js';
 import { ElectronViewportHost } from './viewport-host.js';
+import { GatewayHost } from './gateway-host.js';
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -108,11 +109,21 @@ function createServices(): IpcDependencies {
   // PORTABLE_EXECUTABLE_FILE, versão via app.getVersion()); o emitter e os
   // canais iptv:update:* são registrados em ipc.ts quando o serviço é injetado.
   const update = new UpdateService();
+  // Gateway/BFF (M6, opt-in): off por padrão; só sobe quando o toggle
+  // "Compartilhar biblioteca na rede local" é ativado nas Configurações.
+  // A configuração (enabled/port/token) persiste nas settings do Store.
+  const gateway = new GatewayHost({
+    store,
+    playlists,
+    catalog,
+    version: app.getVersion(),
+  });
   return {
     playlists,
     catalog,
     player,
     update,
+    gateway,
     // Getter lazy: o broadcast de UPDATE_STATE_CHANGED lê a janela da
     // viewport no momento do envio (viewportHost é criado aqui em cima).
     viewport: { getWindow: () => viewportHost?.getWindow() ?? null },
@@ -179,6 +190,8 @@ void app.whenReady().then(async () => {
   const services = createServices();
   currentServices = services;
   registerIpcHandlers(services);
+  // Restaura o gateway no boot quando a configuração estava ligada (opt-in).
+  void services.gateway?.restore();
 
   await createWindow(services);
 
@@ -203,8 +216,8 @@ app.on('before-quit', (event) => {
   if (player === undefined) return;
   event.preventDefault();
   quitting = true;
-  void player
-    .dispose()
-    .catch(() => undefined)
-    .finally(() => app.quit());
+  void Promise.all([
+    player.dispose().catch(() => undefined),
+    currentServices?.gateway?.dispose().catch(() => undefined),
+  ]).finally(() => app.quit());
 });

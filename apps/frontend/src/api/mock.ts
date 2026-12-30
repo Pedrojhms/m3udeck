@@ -3,6 +3,7 @@ import type {
   CatalogQuery,
   CreatePlaylistSourceInput,
   EngineDiagnostics,
+  GatewayStatus,
   GroupSummary,
   MediaCategory,
   MediaItem,
@@ -128,6 +129,17 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApiWithPr
   const updateInstallError = options.updateInstallError;
   const updateOptions = { updateAvailable, updateVersion, updateNotes, updateMode, updateError };
   const updateListeners = new Set<(event: UpdateStateChangedEvent) => void>();
+  // Stub do gateway (contrato M6): off por padrão; o toggle real é do
+  // card M6-GW-FE. Mutável para que setEnabled/rotateToken tenham efeito.
+  const mockGatewayStatus: GatewayStatus = {
+    enabled: false,
+    running: false,
+    port: 8787,
+    host: '0.0.0.0',
+    token: '',
+    url: null,
+    error: null,
+  };
 
   function emitUpdate(event: UpdateStateChangedEvent): void {
     for (const listener of updateListeners) listener(event);
@@ -543,6 +555,29 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApiWithPr
       onStateChanged(listener: (event: UpdateStateChangedEvent) => void): () => void {
         updateListeners.add(listener);
         return () => updateListeners.delete(listener);
+      },
+    },
+    gateway: {
+      // Stub (contrato M6): espelha o estado mutável do mock; a UI real
+      // (M6-GW-FE) consome este surface sem mudar o contrato.
+      async getStatus(): Promise<GatewayStatus> {
+        return { ...mockGatewayStatus };
+      },
+      async setEnabled(enabled: boolean): Promise<GatewayStatus> {
+        mockGatewayStatus.enabled = enabled;
+        mockGatewayStatus.running = enabled;
+        return { ...mockGatewayStatus };
+      },
+      async setPort(port: number): Promise<GatewayStatus> {
+        mockGatewayStatus.port = port;
+        return { ...mockGatewayStatus };
+      },
+      async rotateToken(): Promise<GatewayStatus> {
+        mockGatewayStatus.token = 'mock-token';
+        return { ...mockGatewayStatus };
+      },
+      onStateChanged(_listener: (status: GatewayStatus) => void): () => void {
+        return () => undefined;
       },
     },
   };
