@@ -57,8 +57,10 @@ export function GatewaySettings({ bridge }: GatewaySettingsProps) {
 
   // QR de pareamento: gerado no frontend a partir da URL LAN do backend
   // (SVG puro — sem canvas, funciona em qualquer contexto). O token NÃO vai
-  // para o QR (ADR-004: token somente via header Bearer).
-  const pairingUrl = status?.enabled ? status.url : null;
+  // para o QR (ADR-004: token somente via header Bearer). Só exibido com o
+  // servidor de fato escutando (running) — em falha de bind ninguém escuta
+  // a URL e escaneá-la não levaria a lugar nenhum.
+  const pairingUrl = status?.running ? status.url : null;
   useEffect(() => {
     if (pairingUrl == null) {
       setQrDataUri(null);
@@ -174,7 +176,9 @@ export function GatewaySettings({ bridge }: GatewaySettingsProps) {
             {enabled
               ? running
                 ? `Ligado — escutando na porta ${status.port}.`
-                : 'Ligado — iniciando servidor…'
+                : bindError != null
+                  ? 'Ligado — falha ao iniciar.'
+                  : 'Ligado — iniciando servidor…'
               : 'Desligado — a biblioteca não é visível na rede.'}
           </p>
 
@@ -245,7 +249,9 @@ export function GatewaySettings({ bridge }: GatewaySettingsProps) {
                 ) : (
                   <p className="gateway-hint" data-testid="gateway-url-pending">
                     {pairingUrl == null
-                      ? 'IP local não resolvido — o QR de pareamento aparece quando a rede for detectada.'
+                      ? !running
+                        ? 'O QR de pareamento aparece quando o servidor estiver no ar.'
+                        : 'IP local não resolvido — o QR de pareamento aparece quando a rede for detectada.'
                       : 'Gerando QR de pareamento…'}
                   </p>
                 )}

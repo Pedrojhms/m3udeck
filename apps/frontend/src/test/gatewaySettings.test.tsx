@@ -139,7 +139,7 @@ describe('gateway — Configurações de rede local', () => {
     expect(screen.getByTestId('gateway-token').textContent).toBe(`${after.slice(0, 8)}${'•'.repeat(24)}`);
   });
 
-  it('erro de bind aparece em role=alert', async () => {
+  it('erro de bind: alerta em role=alert, status de falha e sem QR/URL', async () => {
     resetBridgeForTests();
     window.iptvApi = createMockBridge({ gateway: { error: 'EADDRINUSE: porta 8787 já em uso' } });
     const user = userEvent.setup();
@@ -150,6 +150,11 @@ describe('gateway — Configurações de rede local', () => {
     const alert = await screen.findByTestId('gateway-error');
     expect(alert).toHaveAttribute('role', 'alert');
     expect(alert).toHaveTextContent('EADDRINUSE: porta 8787 já em uso');
+    // Estado real do GatewayHost em bind falho: enabled=true, running=false,
+    // error!=null — a UI mostra falha e não oferece QR/URL de quem não escuta.
+    expect(screen.getByTestId('gateway-status')).toHaveTextContent('Ligado — falha ao iniciar');
+    expect(screen.queryByTestId('gateway-qr')).toBeNull();
+    expect(screen.queryByTestId('gateway-url')).toBeNull();
   });
 
   it('IP não resolvido: sem QR, mensagem de espera no lugar', async () => {

@@ -142,13 +142,15 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApiWithPr
   const updateListeners = new Set<(event: UpdateStateChangedEvent) => void>();
   // Gateway mock (contrato M6): espelha o `GatewayHost` real — off por
   // padrão, token 64-hex gerado no primeiro enable, URL LAN derivada do IP,
-  // erro de bind estático via opção. Mutável para setEnabled/setPort/
-  // rotateToken terem efeito e emitirem `onStateChanged`.
+  // erro de bind estático via opção. Com `error` definido o servidor nunca
+  // sobe: `running` fica false mesmo com `enabled` true (espelho de
+  // `running: this.server !== null` em gateway-host.ts). Mutável para
+  // setEnabled/setPort/rotateToken terem efeito e emitirem `onStateChanged`.
   const gatewayOptions = options.gateway ?? {};
   const gatewayIp = gatewayOptions.ip === undefined ? '192.168.0.25' : gatewayOptions.ip;
   const mockGatewayStatus: GatewayStatus = {
     enabled: gatewayOptions.enabled ?? false,
-    running: gatewayOptions.enabled ?? false,
+    running: (gatewayOptions.enabled ?? false) && gatewayOptions.error == null,
     port: gatewayOptions.port ?? 8787,
     host: '0.0.0.0',
     token: gatewayOptions.token ?? (gatewayOptions.enabled ? makeMockToken() : ''),
@@ -592,7 +594,9 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApiWithPr
       },
       async setEnabled(enabled: boolean): Promise<GatewayStatus> {
         mockGatewayStatus.enabled = enabled;
-        mockGatewayStatus.running = enabled;
+        // Bind falho (error definido): o servidor nunca sobe — espelho do
+        // GatewayHost real (running: this.server !== null).
+        mockGatewayStatus.running = enabled && mockGatewayStatus.error == null;
         if (enabled && mockGatewayStatus.token === '') {
           mockGatewayStatus.token = makeMockToken();
         }
