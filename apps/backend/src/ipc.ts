@@ -34,6 +34,13 @@ export interface IpcDependencies {
    * Tipo mínimo — `ElectronViewportHost` satisfaz estruturalmente.
    */
   viewport?: { getWindow(): BrowserWindow | null };
+  /**
+   * Janela Overlay HUD (PLAYER-OVERLAY-BE, B1): chamadas de
+   * `PLAYER_SET_VIEWPORT` cujo sender seja esta janela são descartadas — o
+   * HUD mede o próprio layout ao montar e nunca deve mover o mpv (spec
+   * item 6). Tipo mínimo — `ElectronOverlayHost` satisfaz estruturalmente.
+   */
+  overlay?: { getWindow(): BrowserWindow | null };
 }
 
 // ---------------------------------------------------------------- validação
@@ -158,9 +165,15 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
         trackId === null ? null : assertFiniteNumber(trackId, 'trackId'),
       ),
   );
-  ipcMain.handle(IPC_CHANNELS.PLAYER_SET_VIEWPORT, (_event, bounds: unknown) =>
-    player.setViewport(assertViewportBounds(bounds)),
-  );
+  ipcMain.handle(IPC_CHANNELS.PLAYER_SET_VIEWPORT, (event, bounds: unknown) => {
+    // B1 (PLAYER-OVERLAY-BE): a Overlay HUD mede o próprio layout ao montar
+    // e emite PLAYER_SET_VIEWPORT; o HUD nunca deve mover o mpv (spec item
+    // 6) — descarta chamadas cujo sender seja a webContents da janela
+    // Overlay. Sem isto o laço bounds→medição→bounds realimenta a si mesmo.
+    const overlayWin = deps.overlay?.getWindow() ?? null;
+    if (overlayWin !== null && event.sender === overlayWin.webContents) return;
+    return player.setViewport(assertViewportBounds(bounds));
+  });
   ipcMain.handle(IPC_CHANNELS.PLAYER_GET_STATE, () => player.getState());
 
   // Update (Marco 4): canais registrados apenas quando o serviço é injetado

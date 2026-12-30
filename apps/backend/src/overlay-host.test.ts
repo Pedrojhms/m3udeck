@@ -280,4 +280,65 @@ describe('ElectronOverlayHost', () => {
     for (const listener of parent.listeners.get('show') ?? []) listener();
     expect(overlay.shownInactive).toBe(1);
   });
+
+  it('closed atrasado da janela antiga não órfã a Overlay recriada (N1)', () => {
+    const parent = new MockBrowserWindow({});
+    const { host } = makeHost(parent);
+    host.applyStatus('playing');
+    const overlays = created.filter((win) => win.options['parent'] !== undefined);
+    const old = overlays[0]!;
+    const closedListener = old.listeners.get('closed')![0]!;
+    host.destroy();
+    // recriação rápida após destroy
+    host.applyStatus('playing');
+    const fresh = host.getWindow();
+    expect(fresh).not.toBeNull();
+    expect(fresh).not.toBe(old);
+    // evento `closed` atrasado da janela destruída: não pode limpar a nova
+    closedListener();
+    expect(host.getWindow()).toBe(fresh);
+  });
+
+  it('detach usa o parent guardado: off() não vai para a viewport recriada (N2)', () => {
+    const parentA = new MockBrowserWindow({});
+    const parentB = new MockBrowserWindow({});
+    let current: MockWindow = parentA;
+    const host = new ElectronOverlayHost({
+      getParent: () => asWin(current),
+      preloadPath: 'preload.cjs',
+      loadOverlay: () => Promise.resolve(),
+    });
+    host.applyStatus('playing'); // listeners registrados em parentA
+    expect(parentA.listeners.get('move') ?? []).toHaveLength(1);
+    current = parentB; // viewport recriada entre attach e detach
+    host.destroy();
+    // o off() foi para parentA (guardado no attach), não para parentB
+    expect(parentA.listeners.get('move') ?? []).toHaveLength(0);
+    expect(host.getWindow()).toBeNull();
+  });
+
+  it('notifyParentReady: no-op sem mídia ativa; nasce quando o pai aparece após o primeiro loading (N4)', async () => {
+    let parent: MockWindow | null = null;
+    const host = new ElectronOverlayHost({
+      getParent: () => (parent === null ? null : asWin(parent)),
+      preloadPath: 'preload.cjs',
+      loadOverlay: () => Promise.resolve(),
+    });
+    // sem mídia ativa: no-op, sem janela
+    host.notifyParentReady();
+    expect(host.getWindow()).toBeNull();
+    expect(created).toHaveLength(0);
+    // primeiro play: `loading` antes da viewport existir → ensure falha
+    host.applyStatus('loading');
+    expect(host.getWindow()).toBeNull();
+    // viewport criada: notifyParentReady nasce o HUD imediatamente
+    parent = new MockBrowserWindow({ x: 0, y: 0, width: 640, height: 360 });
+    host.notifyParentReady();
+    expect(host.getWindow()).not.toBeNull();
+    await flush();
+    // sem mídia ativa de novo: notifyParentReady não recria
+    host.applyStatus('idle');
+    host.notifyParentReady();
+    expect(host.getWindow()).toBeNull();
+  });
 });

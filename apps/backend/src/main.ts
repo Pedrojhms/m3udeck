@@ -17,6 +17,7 @@ import { electronPlaylistDialogs } from './playlist-dialogs.js';
 import { createRemoteStreamOpener } from './remote-stream.js';
 import { UpdateService } from './update.js';
 import { ElectronViewportHost } from './viewport-host.js';
+import type { ViewportHost } from './viewport-host.js';
 import { ElectronOverlayHost } from './overlay-host.js';
 import { GatewayHost } from './gateway-host.js';
 
@@ -73,6 +74,17 @@ let viewportHost: ElectronViewportHost | null = null;
 let overlayHost: ElectronOverlayHost | null = null;
 
 /**
+ * Caminho do `index.html` do bundle buildado: empacotado usa o staging
+ * (`<app>/renderer/`); em dev, o build do Vite fica em apps/frontend/dist.
+ * Compartilhado pela janela principal e pela rota `?view=overlay` (N6).
+ */
+function resolveFrontendIndex(): string {
+  return app.isPackaged
+    ? path.join(app.getAppPath(), 'renderer', 'index.html')
+    : path.resolve(moduleDir, '..', '..', 'frontend', 'dist', 'index.html');
+}
+
+/**
  * Carrega a rota leve do Overlay HUD: mesmo bundle React/Vite da janela
  * principal, com `?view=overlay` (query no dev server; option `query` no
  * loadFile empacotado). O mesmo `preload.cjs` sandboxed é injetado nas
@@ -86,10 +98,7 @@ async function loadOverlayPage(win: BrowserWindow): Promise<void> {
     await win.loadURL(url.toString());
     return;
   }
-  const frontendIndex = app.isPackaged
-    ? path.join(app.getAppPath(), 'renderer', 'index.html')
-    : path.resolve(moduleDir, '..', '..', 'frontend', 'dist', 'index.html');
-  await win.loadFile(frontendIndex, { query: { view: 'overlay' } }).catch(() => {
+  await win.loadFile(resolveFrontendIndex(), { query: { view: 'overlay' } }).catch(() => {
     // Frontend ainda não buildado: janela em branco, sem crash.
   });
 }
@@ -108,20 +117,35 @@ function createServices(): IpcDependencies {
   const sync = new SyncService(store, createRemoteStreamOpener());
   const playlists = new PlaylistService(store, sync, electronPlaylistDialogs);
   const catalog = new CatalogService(store);
-  viewportHost = new ElectronViewportHost(() => mainWindow);
+  const viewport = new ElectronViewportHost(() => mainWindow);
+  viewportHost = viewport;
   // Overlay HUD (PLAYER-OVERLAY-BE): janela filha da viewport, criada de
   // forma lazy — só existe com mídia ativa (applyStatus no onChange abaixo).
   overlayHost = new ElectronOverlayHost({
-    getParent: () => viewportHost?.getWindow() ?? null,
+    getParent: () => viewport.getWindow(),
     preloadPath: path.join(moduleDir, 'preload.cjs'),
     loadOverlay: loadOverlayPage,
   });
+  // N4: no primeiro play o motor emite `loading` ANTES de viewport.ensure()
+  // — a Overlay ainda não tem pai e não nasce. O wrapper re-dispara
+  // notifyParentReady() assim que a viewport é criada, para o HUD existir
+  // no primeiro frame em vez de esperar o próximo emit (até ~5 s de connect).
+  const engineViewport: ViewportHost = {
+    ensure: () => {
+      const hwnd = viewport.ensure();
+      overlayHost?.notifyParentReady();
+      return hwnd;
+    },
+    setBounds: (bounds) => viewport.setBounds(bounds),
+    getWindow: () => viewport.getWindow(),
+    destroy: () => viewport.destroy(),
+  };
   const player = new MpvPlayerEngine({
     store,
     resourcesDirs: resolveResourcesDirs(),
     // a viewport dedicada é janela filha da principal: bounds em DIPs relativos
     // à área de conteúdo são convertidos pelo Main (ADR-001).
-    viewport: viewportHost,
+    viewport: engineViewport,
     logDir: resolveLogDir(),
     // Marco 5 (C): cache de shaders GPU em <userData>/shader-cache — evita
     // recompilar shaders a cada spawn e mantém o dir fora do diretório de logs.
@@ -161,7 +185,10 @@ function createServices(): IpcDependencies {
     gateway,
     // Getter lazy: o broadcast de UPDATE_STATE_CHANGED lê a janela da
     // viewport no momento do envio (viewportHost é criado aqui em cima).
-    viewport: { getWindow: () => viewportHost?.getWindow() ?? null },
+    viewport: { getWindow: () => viewport.getWindow() },
+    // B1 (PLAYER-OVERLAY-BE): o handler de PLAYER_SET_VIEWPORT descarta
+    // chamadas cujo sender seja a janela Overlay — o HUD nunca move o mpv.
+    overlay: { getWindow: () => overlayHost?.getWindow() ?? null },
   };
 }
 
@@ -192,10 +219,7 @@ async function createWindow(services: IpcDependencies): Promise<BrowserWindow> {
   } else {
     // Empacotado: o staging (scripts/release/stage-app.mjs) coloca o renderer
     // em <app>/renderer/; em dev, o build do Vite fica em apps/frontend/dist.
-    const frontendIndex = app.isPackaged
-      ? path.join(app.getAppPath(), 'renderer', 'index.html')
-      : path.resolve(moduleDir, '..', '..', 'frontend', 'dist', 'index.html');
-    await win.loadFile(frontendIndex).catch(() => {
+    await win.loadFile(resolveFrontendIndex()).catch(() => {
       // Frontend ainda não buildado: mantém a janela com página em branco.
     });
   }
@@ -256,9 +280,8 @@ app.on('before-quit', (event) => {
     currentServices?.gateway?.dispose().catch(() => undefined),
   ])
     .finally(() => {
-      // Overlay HUD: libera a janela mesmo que o dispose do motor já tenha
-      // destruído a viewport (idempotente — getWindow() vira null).
-      overlayHost?.destroy();
+      // N7: overlayHost.destroy() removido — player.dispose() já emite idle,
+      // que libera a janela Overlay via applyStatus (caminho canônico).
       app.quit();
     });
 });

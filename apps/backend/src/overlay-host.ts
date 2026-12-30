@@ -49,6 +49,12 @@ export interface OverlayHost {
   ensure(): BrowserWindow | null;
   /** Liga/desliga a Overlay pelo status do motor (cria em mídia ativa). */
   applyStatus(status: PlayerStatus): void;
+  /**
+   * Re-dispara a criação quando a viewport pai é criada DEPOIS do primeiro
+   * `loading` (N4): só tem efeito com mídia ativa — o HUD nasce no primeiro
+   * frame em vez de esperar o próximo emit (até ~5 s de connect).
+   */
+  notifyParentReady(): void;
   /** Janela atual, ou `null` se não criada/destruída. */
   getWindow(): BrowserWindow | null;
   /** Destrói a janela e desassina os eventos da viewport (libera RAM). */
@@ -56,6 +62,8 @@ export interface OverlayHost {
 }
 
 interface ParentListeners {
+  /** Janela pai onde os listeners foram registrados (N2: off usa esta ref). */
+  parent: BrowserWindow;
   move: () => void;
   resize: () => void;
   enterFullScreen: () => void;
@@ -104,7 +112,11 @@ export class ElectronOverlayHost implements OverlayHost {
         sandbox: true,
       },
     });
-    this.win.on('closed', () => {
+    const win = this.win;
+    win.on('closed', () => {
+      // N1: só limpa o estado se o evento pertence a ESTA janela — após
+      // destroy() + recriação rápida, um `closed` atrasado não órfã a nova.
+      if (this.win !== win) return;
       this.win = null;
       this.detachParentListeners();
     });
@@ -143,6 +155,10 @@ export class ElectronOverlayHost implements OverlayHost {
     // custo fixo de RAM com nada tocando.
     this.mediaActive = false;
     this.destroy();
+  }
+
+  notifyParentReady(): void {
+    if (this.mediaActive) this.ensure();
   }
 
   getWindow(): BrowserWindow | null {
@@ -190,6 +206,7 @@ export class ElectronOverlayHost implements OverlayHost {
     parent.on('hide', hide);
     parent.on('closed', closed);
     this.parentListeners = {
+      parent,
       move: syncAndRaise,
       resize: syncAndRaise,
       enterFullScreen: syncAndRaise,
@@ -204,9 +221,12 @@ export class ElectronOverlayHost implements OverlayHost {
     const listeners = this.parentListeners;
     this.parentListeners = null;
     if (listeners === null) return;
-    const parent = this.deps.getParent();
+    // N2: usa o parent GUARDADO no attach (padrão viewport-host.ts) — se a
+    // viewport foi recriada, getParent() traria a janela errada e o off()
+    // vazaria o listener antigo.
+    const parent = listeners.parent;
     // a janela pai pode ter sido destruída entre attach e detach
-    if (parent === null || parent.isDestroyed()) return;
+    if (parent.isDestroyed()) return;
     parent.off('move', listeners.move);
     parent.off('resize', listeners.resize);
     parent.off('enter-full-screen', listeners.enterFullScreen);
