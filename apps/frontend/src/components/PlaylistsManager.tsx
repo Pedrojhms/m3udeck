@@ -6,6 +6,7 @@ import type {
   PlaylistSourceKind,
 } from '@m3udeck/contracts';
 import type { IptvBridgeApiWithProgress, PlaylistSyncProgress } from '../api/progress.js';
+import { GatewaySettings } from './GatewaySettings.js';
 import { SyncProgressBar } from './SyncProgressBar.js';
 
 interface PlaylistsManagerProps {
@@ -320,6 +321,8 @@ export function PlaylistsManager({ bridge, sources, onChanged }: PlaylistsManage
           </li>
         ))}
       </ul>
+
+      <GatewaySettings bridge={bridge} />
     </section>
   );
 }

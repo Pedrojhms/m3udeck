@@ -63,6 +63,22 @@ export interface MockOptions {
    * `result.error` igual a esta mensagem (simula falha de auto-update NSIS).
    */
   updateInstallError?: string;
+  /**
+   * Estado inicial do gateway mock (contrato M6): espelha o comportamento do
+   * `GatewayHost` real — off por padrão, token 64-hex gerado no primeiro
+   * enable, URL LAN derivada de `ip`. `ip: null` simula IP não resolvido
+   * (`url: null`, sem QR).
+   */
+  gateway?: {
+    enabled?: boolean;
+    port?: number;
+    /** IPv4 LAN reportado na URL de pareamento (padrão `'192.168.0.25'`). */
+    ip?: string | null;
+    /** Erro de bind/inicialização estático exposto em `status.error`. */
+    error?: string | null;
+    /** Token inicial (padrão: vazio; gerado no primeiro enable). */
+    token?: string;
+  };
 }
 
 export const DEMO_SOURCE_ID = 'src-demo';

@@ -83,6 +83,17 @@ function clampLimit(limit: number | undefined): number {
   return Math.min(Math.floor(limit), PAGE_LIMIT_CLAMP);
 }
 
+/** Token Bearer mock de 64 chars hex (espelha `randomBytes(32).hex` do backend). */
+function makeMockToken(): string {
+  const bytes = new Uint8Array(32);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 function matchesSearch(item: MediaItem, search: string): boolean {
   const needle = search.trim().toLowerCase();
   if (!needle) return true;
@@ -129,17 +140,32 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApiWithPr
   const updateInstallError = options.updateInstallError;
   const updateOptions = { updateAvailable, updateVersion, updateNotes, updateMode, updateError };
   const updateListeners = new Set<(event: UpdateStateChangedEvent) => void>();
-  // Stub do gateway (contrato M6): off por padrão; o toggle real é do
-  // card M6-GW-FE. Mutável para que setEnabled/rotateToken tenham efeito.
+  // Gateway mock (contrato M6): espelha o `GatewayHost` real — off por
+  // padrão, token 64-hex gerado no primeiro enable, URL LAN derivada do IP,
+  // erro de bind estático via opção. Mutável para setEnabled/setPort/
+  // rotateToken terem efeito e emitirem `onStateChanged`.
+  const gatewayOptions = options.gateway ?? {};
+  const gatewayIp = gatewayOptions.ip === undefined ? '192.168.0.25' : gatewayOptions.ip;
   const mockGatewayStatus: GatewayStatus = {
-    enabled: false,
-    running: false,
-    port: 8787,
+    enabled: gatewayOptions.enabled ?? false,
+    running: gatewayOptions.enabled ?? false,
+    port: gatewayOptions.port ?? 8787,
     host: '0.0.0.0',
-    token: '',
-    url: null,
-    error: null,
+    token: gatewayOptions.token ?? (gatewayOptions.enabled ? makeMockToken() : ''),
+    url: gatewayIp === null ? null : `http://${gatewayIp}:${gatewayOptions.port ?? 8787}`,
+    error: gatewayOptions.error ?? null,
   };
+  const gatewayListeners = new Set<(status: GatewayStatus) => void>();
+
+  function emitGateway(): void {
+    const snapshot = { ...mockGatewayStatus };
+    for (const listener of gatewayListeners) listener(snapshot);
+  }
+
+  function refreshGatewayUrl(): void {
+    mockGatewayStatus.url =
+      gatewayIp === null ? null : `http://${gatewayIp}:${mockGatewayStatus.port}`;
+  }
 
   function emitUpdate(event: UpdateStateChangedEvent): void {
     for (const listener of updateListeners) listener(event);
@@ -558,26 +584,38 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApiWithPr
       },
     },
     gateway: {
-      // Stub (contrato M6): espelha o estado mutável do mock; a UI real
-      // (M6-GW-FE) consome este surface sem mudar o contrato.
+      // Gateway mock (contrato M6): estado mutável espelhando o GatewayHost
+      // real — token gerado no primeiro enable, porta validada 1–65535,
+      // mudanças emitidas para os inscritos de `onStateChanged`.
       async getStatus(): Promise<GatewayStatus> {
         return { ...mockGatewayStatus };
       },
       async setEnabled(enabled: boolean): Promise<GatewayStatus> {
         mockGatewayStatus.enabled = enabled;
         mockGatewayStatus.running = enabled;
+        if (enabled && mockGatewayStatus.token === '') {
+          mockGatewayStatus.token = makeMockToken();
+        }
+        emitGateway();
         return { ...mockGatewayStatus };
       },
       async setPort(port: number): Promise<GatewayStatus> {
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          throw new Error(`Porta inválida: ${port}. Use um inteiro entre 1 e 65535.`);
+        }
         mockGatewayStatus.port = port;
+        refreshGatewayUrl();
+        emitGateway();
         return { ...mockGatewayStatus };
       },
       async rotateToken(): Promise<GatewayStatus> {
-        mockGatewayStatus.token = 'mock-token';
+        mockGatewayStatus.token = makeMockToken();
+        emitGateway();
         return { ...mockGatewayStatus };
       },
-      onStateChanged(_listener: (status: GatewayStatus) => void): () => void {
-        return () => undefined;
+      onStateChanged(listener: (status: GatewayStatus) => void): () => void {
+        gatewayListeners.add(listener);
+        return () => gatewayListeners.delete(listener);
       },
     },
   };
