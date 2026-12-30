@@ -22,6 +22,7 @@ import {
   type GatewayProfile,
 } from './profiles.js';
 import { isStreamableUrl, redactStreamUrl } from './urls.js';
+import { redactLocation, redactMessage } from './redact.js';
 import { jobView, SyncJobManager, type SyncJob } from './jobs.js';
 
 /** Dependências injetadas no gateway (mesmo core do Desktop, sem Electron). */
@@ -72,6 +73,20 @@ function projectCatalogItem(item: MediaItem, profile: GatewayProfile): MediaItem
   const exposed: MediaItem = { ...item, streamUrl: redactStreamUrl(item.streamUrl) };
   if (item.tvgLogo !== undefined) exposed.tvgLogo = redactStreamUrl(item.tvgLogo);
   return projectItem(exposed, profile);
+}
+
+/**
+ * Projeção BFF de uma fonte: `location` local (caminho absoluto Windows/
+ * UNC/POSIX) vira string vazia e credenciais `user:pass@` saem de URLs
+ * http(s); `lastError` passa por redação de caminhos/credenciais
+ * (ADR-004 §2 — a LAN nunca vê o disco nem segredos da URL).
+ */
+function projectSource(source: PlaylistSource): PlaylistSource {
+  const exposed: PlaylistSource = { ...source, location: redactLocation(source.location) };
+  // O core interpola `source.location` cru nas mensagens — passar o caminho
+  // conhecido garante a substituição literal por inteiro (review B1).
+  if (source.lastError !== null) exposed.lastError = redactMessage(source.lastError, [source.location]);
+  return exposed;
 }
 
 function parseCategory(value: string): MediaCategory {
@@ -144,13 +159,20 @@ export function createGateway(deps: GatewayDeps): GatewayServer {
 
   async function runSync(job: SyncJob, sourceId: string): Promise<void> {
     jobs.markRunning(job.id);
+    // Caminho conhecido da fonte: mensagens do core o interpolam cru — a
+    // substituição literal garante a redação inteira (review B1).
+    const knownPath = findSource(sourceId)?.location ?? '';
     try {
       const result = await deps.playlists.syncSource(sourceId, {
         onProgress: (progress) => jobs.onProgress(job.id, progress),
       });
       jobs.markDone(job.id, result.parsedCount);
     } catch (error) {
-      jobs.markError(job.id, error instanceof Error ? error.message : String(error));
+      // Fronteira da LAN: mensagem sanitizada (caminhos/credenciais redigidos).
+      jobs.markError(
+        job.id,
+        redactMessage(error instanceof Error ? error.message : String(error), [knownPath]),
+      );
     }
   }
 
@@ -189,7 +211,7 @@ export function createGateway(deps: GatewayDeps): GatewayServer {
       // Nitpick #2: ?profile= validado em TODAS as rotas (antes só em
       // /info e /catalog) — inválido é 400 em qualquer uma.
       parseProfile(queryString(req, 'profile'));
-      res.json({ items: deps.playlists.listSources() });
+      res.json({ items: deps.playlists.listSources().map(projectSource) });
     }),
   );
 

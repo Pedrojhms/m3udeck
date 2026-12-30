@@ -11,6 +11,10 @@ info:
     controla a projeção da resposta — `mobile`/`tv` recebem respostas enxutas.
     Erros seguem o modelo único `{ error: { code, message } }`.
     Segurança LAN: a API nunca expõe `file://` nem leitura arbitrária de disco.
+    Sanitização na fronteira: `location` de fontes locais vira string vazia,
+    credenciais `user:pass@` são removidas de URLs http(s) e mensagens livres
+    (`lastError` de fontes, `error` de jobs) passam por redação de
+    caminhos/credenciais (caminhos absolutos → `[caminho]`).
 servers:
   - url: http://{host}:{port}/api/v1
     variables:
@@ -193,7 +197,7 @@ paths:
     post:
       tags: [catalog]
       operationId: setFavorite
-      summary: Alterna favorito de um item do catálogo.
+      summary: Define o favorito de um item do catálogo (o body { favorite } fixa o estado desejado).
       parameters:
         - $ref: "#/components/parameters/CatalogId"
       requestBody:
@@ -332,13 +336,20 @@ components:
         kind: { $ref: "#/components/schemas/PlaylistSourceKind" }
         location:
           type: string
-          description: URL HTTP/HTTPS ou caminho de arquivo local (metadado; nunca servido como conteúdo).
+          description: >-
+            URL HTTP/HTTPS ou caminho de arquivo local no Desktop (metadado;
+            nunca servido como conteúdo). Na fronteira da LAN: caminhos locais
+            viram string vazia e credenciais `user:pass@` são removidas de URLs.
         categoryHint: { $ref: "#/components/schemas/PlaylistCategoryHint" }
         enabled: { type: boolean }
         autoRefresh: { type: boolean }
         lastSyncedAt: { type: [string, "null"], format: date-time }
         itemCount: { type: integer }
-        lastError: { type: [string, "null"] }
+        lastError:
+          type: [string, "null"]
+          description: >-
+            Mensagem do último erro de sync; sanitizada na fronteira da LAN
+            (caminhos absolutos → `[caminho]`, credenciais removidas).
     MediaItem:
       type: object
       required: [id, sourceId, title, streamUrl, category, groupTitle, isFavorite]
@@ -388,7 +399,11 @@ components:
           type: [number, "null"]
           description: Progresso 0..1 durante `running`.
         itemCount: { type: integer }
-        error: { type: [string, "null"] }
+        error:
+          type: [string, "null"]
+          description: >-
+            Mensagem de falha do job; sanitizada na fronteira da LAN
+            (caminhos absolutos → `[caminho]`, credenciais removidas).
     Info:
       type: object
       required: [version, gateway, capabilities]
