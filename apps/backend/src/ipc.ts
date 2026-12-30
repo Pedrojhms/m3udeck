@@ -222,18 +222,32 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
    * Alterna a tela cheia da janela principal e sincroniza o DOM quando a
    * transição terminar. Pedir fullscreen em plena transição descarta o
    * render frame (probe Electron), por isso a sync espera o evento
-   * enter/leave-full-screen da própria janela.
+   * enter/leave-full-screen da própria janela. Os nomes do evento são
+   * ramificados com literais: a união `'enter-full-screen' |
+   * 'leave-full-screen'` não casa nenhuma sobrecarga de `once`/
+   * `removeListener` (TS2769, B1-R4). Retorna `false` se o
+   * `setFullScreen` lançou — nesse caso o estado NÃO é publicado (N1:
+   * publicar o estado pretendido mentiria para a UI).
    */
-  const toggleMainFullscreen = (win: BrowserWindow, next: boolean): void => {
-    const eventName = next ? 'enter-full-screen' : 'leave-full-screen';
+  const toggleMainFullscreen = (win: BrowserWindow, next: boolean): boolean => {
     const onFull = (): void => syncRendererFullscreen(win, next);
-    win.once(eventName, onFull);
+    if (next) {
+      win.once('enter-full-screen', onFull);
+    } else {
+      win.once('leave-full-screen', onFull);
+    }
     try {
       win.setFullScreen(next);
     } catch (error) {
-      win.removeListener(eventName, onFull);
+      if (next) {
+        win.removeListener('enter-full-screen', onFull);
+      } else {
+        win.removeListener('leave-full-screen', onFull);
+      }
       console.error('[ipc] setFullScreen falhou:', error);
+      return false;
     }
+    return true;
   };
   ipcMain.handle(IPC_CHANNELS.PLAYER_OVERLAY_COMMAND, (event, command: unknown) => {
     if (
@@ -255,15 +269,17 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
       // DOM da principal é sincronizado ao fim da transição para o estado da
       // UI (fullscreenchange → ícones, controles, estado de view publicado).
       const next = !mainWindow.isFullScreen();
-      toggleMainFullscreen(mainWindow, next);
-      publishViewState({ ...lastViewState, fullscreen: next });
+      if (toggleMainFullscreen(mainWindow, next)) {
+        publishViewState({ ...lastViewState, fullscreen: next });
+      }
       return;
     }
     if (command === 'exit-fullscreen') {
       // Sem a janela cheia não há o que sair — evita sincronia à toa.
       if (!mainWindow.isFullScreen()) return;
-      toggleMainFullscreen(mainWindow, false);
-      publishViewState({ ...lastViewState, fullscreen: false });
+      if (toggleMainFullscreen(mainWindow, false)) {
+        publishViewState({ ...lastViewState, fullscreen: false });
+      }
       return;
     }
     // toggle-theater: estado puro de UI da janela principal, sem gesto —
@@ -273,10 +289,30 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   ipcMain.handle(IPC_CHANNELS.PLAYER_VIEW_STATE, (_event, state: unknown) => {
     if (typeof state !== 'object' || state === null) throw new Error('Estado de view inválido');
     const candidate = state as Partial<PlayerViewState>;
-    publishViewState({
+    const next: PlayerViewState = {
       theater: candidate.theater === true,
       fullscreen: candidate.fullscreen === true,
-    });
+    };
+    publishViewState(next);
+    // B3-R4: o renderer publica o estado derivado do DOM (fullscreenchange).
+    // Se ele saiu da tela cheia por conta própria (F/Esc na janela principal,
+    // exitFullscreen) mas a janela do Main ainda está cheia, sincroniza de
+    // volta — sem isto a janela fica cheia com o ícone de "entrar" na UI. O
+    // caminho inverso (Main sai e publica) já tem a janela não-cheia no
+    // momento da publicação, então o guard não repete o setFullScreen.
+    const mainWindow = deps.getMainWindow?.() ?? null;
+    if (
+      mainWindow !== null &&
+      !mainWindow.isDestroyed() &&
+      !next.fullscreen &&
+      mainWindow.isFullScreen()
+    ) {
+      try {
+        mainWindow.setFullScreen(false);
+      } catch (error) {
+        console.error('[ipc] sync de saída da tela cheia falhou:', error);
+      }
+    }
   });
   ipcMain.handle(IPC_CHANNELS.PLAYER_GET_VIEW_STATE, () => ({ ...lastViewState }));
 

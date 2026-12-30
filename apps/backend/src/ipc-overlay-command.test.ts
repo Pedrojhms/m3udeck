@@ -1,9 +1,11 @@
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Mock } from 'vitest';
 import type { BrowserWindow } from 'electron';
 import { IPC_CHANNELS } from '@m3udeck/contracts';
 import type { CatalogService, PlaylistService } from '@m3udeck/core';
 import { registerIpcHandlers } from './ipc.js';
+import type { GatewayHost } from './gateway-host.js';
 import type { IPlayerEngine } from './player-engine.js';
 
 // Regression tests for the PLAYER_OVERLAY_COMMAND handler (B1-R3): the
@@ -33,7 +35,7 @@ vi.mock('electron', () => ({
 interface FakeWebContents {
   id: number;
   send: (channel: string, payload?: unknown) => void;
-  executeJavaScript: (script: string, userGesture?: boolean) => Promise<unknown>;
+  executeJavaScript: Mock<(script: string, userGesture?: boolean) => Promise<unknown>>;
 }
 
 /** Janela falsa com a superfície usada pelo handler (EventEmitter como o
@@ -85,7 +87,7 @@ const playlists = {
   unassignChannel: vi.fn(),
   reorderChannels: vi.fn(),
 } as unknown as PlaylistService;
-const service = {
+const player = {
   getState: vi.fn(),
   play: vi.fn(),
   pause: vi.fn(),
@@ -97,32 +99,49 @@ const service = {
   setViewport: vi.fn(),
 } as unknown as IPlayerEngine;
 
-function setup(options?: {
+interface SetupOptions {
   mainIsFullScreen?: boolean;
   mainWindow?: FakeWin | null;
   executeJavaScript?: (script: string, userGesture?: boolean) => Promise<unknown>;
-}): { overlayWin: FakeWin; mainWin: FakeWin | null; command: (command: unknown) => unknown } {
+}
+
+/**
+ * Registra os handlers com janelas falsas. As sobrecargas narrowing do
+ * `mainWin`: com `mainWindow: null` explícito ele é `null`; nos demais casos
+ * é sempre `FakeWin` (os testes acessam seus mocks sem checagem de nulo).
+ */
+function setup(options: SetupOptions & { mainWindow: null }): {
+  overlayWin: FakeWin;
+  mainWin: null;
+  command: (command: unknown) => unknown;
+};
+function setup(options?: SetupOptions): {
+  overlayWin: FakeWin;
+  mainWin: FakeWin;
+  command: (command: unknown) => unknown;
+};
+function setup(options?: SetupOptions): {
+  overlayWin: FakeWin;
+  mainWin: FakeWin | null;
+  command: (command: unknown) => unknown;
+} {
   const explicitNull = options != null && 'mainWindow' in options && options.mainWindow === null;
   const mainWin: FakeWin | null = explicitNull
     ? null
     : (options?.mainWindow ?? new FakeWin(1, options?.mainIsFullScreen ?? false));
   const overlayWin = new FakeWin(2);
   if (mainWin !== null && options?.executeJavaScript) {
-    mainWin.webContents.executeJavaScript = options.executeJavaScript;
+    mainWin.webContents.executeJavaScript = vi.fn(options.executeJavaScript);
   }
   mock.windows = mainWin === null ? [overlayWin] : [mainWin, overlayWin];
   registerIpcHandlers({
     catalog,
     playlists,
-    service,
-    logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-    gateway: {
-      getSnapshot: () => null,
-      start: vi.fn(() => Promise.resolve(true)),
-      stop: vi.fn(() => Promise.resolve(true)),
-      onEvent: () => () => undefined,
-      onStateChanged: vi.fn(() => () => undefined),
-    },
+    player,
+    // GatewayHost é classe com membros privados — literal nunca a satisfaz
+    // estruturalmente; o handler só chama onStateChanged no registro (mesmo
+    // padrão de cast do ipc-set-viewport.test.ts).
+    gateway: { onStateChanged: vi.fn(() => undefined) } as unknown as GatewayHost,
     overlay: { getWindow: () => overlayWin as unknown as BrowserWindow },
     viewport: { getWindow: () => null },
     getMainWindow: () => (mainWin as unknown as BrowserWindow) ?? null,
@@ -178,16 +197,43 @@ describe('ipc — PLAYER_OVERLAY_COMMAND (B1-R3: tela cheia no Main)', () => {
   it('exit-fullscreen só age com a janela cheia', () => {
     const idle = setup();
     idle.command('exit-fullscreen');
-    expect(idle.mainWin?.setFullScreen).not.toHaveBeenCalled();
-    expect(idle.mainWin?.webContents.executeJavaScript).not.toHaveBeenCalled();
+    expect(idle.mainWin.setFullScreen).not.toHaveBeenCalled();
+    expect(idle.mainWin.webContents.executeJavaScript).not.toHaveBeenCalled();
 
     const full = setup({ mainIsFullScreen: true });
     full.command('exit-fullscreen');
-    expect(full.mainWin?.setFullScreen).toHaveBeenCalledWith(false);
-    expect(full.mainWin?.webContents.send).toHaveBeenCalledWith(IPC_CHANNELS.PLAYER_VIEW_STATE, {
+    expect(full.mainWin.setFullScreen).toHaveBeenCalledWith(false);
+    expect(full.mainWin.webContents.send).toHaveBeenCalledWith(IPC_CHANNELS.PLAYER_VIEW_STATE, {
       theater: false,
       fullscreen: false,
     });
+  });
+
+  it('B3-R4: view state publicado com fullscreen:false tira a janela que ainda está cheia', () => {
+    // O renderer saiu da tela cheia por conta própria (F/Esc na janela
+    // principal) mas a janela do Main continua cheia — o Main sincroniza.
+    const { mainWin } = setup({ mainIsFullScreen: true });
+    const handler = mock.handlers.get(IPC_CHANNELS.PLAYER_VIEW_STATE);
+    if (!handler) throw new Error('handler não registrado');
+    handler({ sender: mainWin.webContents }, { theater: false, fullscreen: false });
+    expect(mainWin.setFullScreen).toHaveBeenCalledWith(false);
+    // O DOM já saiu do fullscreen (foi ele quem publicou) — não há sync a
+    // fazer; o guard só tira a tela cheia da janela.
+    expect(mainWin.webContents.executeJavaScript).not.toHaveBeenCalled();
+  });
+
+  it('B3-R4: fullscreen:true publicado ou janela já não-cheia não chamam setFullScreen', () => {
+    const cheia = setup({ mainIsFullScreen: true });
+    const handlerCheia = mock.handlers.get(IPC_CHANNELS.PLAYER_VIEW_STATE);
+    if (!handlerCheia) throw new Error('handler não registrado');
+    handlerCheia({ sender: cheia.mainWin.webContents }, { theater: true, fullscreen: true });
+    expect(cheia.mainWin.setFullScreen).not.toHaveBeenCalled();
+
+    const livre = setup();
+    const handlerLivre = mock.handlers.get(IPC_CHANNELS.PLAYER_VIEW_STATE);
+    if (!handlerLivre) throw new Error('handler não registrado');
+    handlerLivre({ sender: livre.mainWin.webContents }, { theater: false, fullscreen: false });
+    expect(livre.mainWin.setFullScreen).not.toHaveBeenCalled();
   });
 
   it('toggle-theater segue repassado ao renderer (estado puro de UI)', () => {
@@ -219,12 +265,13 @@ describe('ipc — PLAYER_OVERLAY_COMMAND (B1-R3: tela cheia no Main)', () => {
     const { command } = setup({ mainWindow: mainWin });
     command('toggle-fullscreen');
     expect(errorSpy).toHaveBeenCalled();
-    // Sem a transição da janela não há sync de DOM; o estado ainda é publicado.
+    // Sem a transição da janela não há sync de DOM; em falha o estado não é
+    // publicado (N1 — publicar o estado pretendido mentiria para a UI).
     expect(mainWin.webContents.executeJavaScript).not.toHaveBeenCalled();
-    expect(mainWin.webContents.send).toHaveBeenCalledWith(IPC_CHANNELS.PLAYER_VIEW_STATE, {
-      theater: false,
-      fullscreen: true,
-    });
+    expect(mainWin.webContents.send).not.toHaveBeenCalledWith(
+      IPC_CHANNELS.PLAYER_VIEW_STATE,
+      expect.anything(),
+    );
     errorSpy.mockRestore();
   });
 

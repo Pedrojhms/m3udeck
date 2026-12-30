@@ -257,11 +257,15 @@ export function PlayerPanel({
     void run(() => bridge.player.seek(value)).then(() => setSeekDrag(null));
   };
 
-  // Fullscreen: o contrato não expõe canal IPC dedicado, então a UI usa a
-  // Fullscreen API do renderer sobre o player-stage (viewport + HUD dockado);
-  // os bounds seguem sincronizados via setViewport e o motor reposiciona a
-  // janela — o ResizeObserver da viewport ajusta o HWND do mpv sem conflito
-  // de Z-order (a janela owned fica sempre acima do renderer).
+  // Fullscreen: comandos vindos da Overlay são executados pelo próprio Main
+  // (B1-R3 — PLAYER_OVERLAY_COMMAND → setFullScreen, DOM sincronizado no
+  // enter/leave-full-screen da janela); o botão do painel e o atalho F ainda
+  // usam a Fullscreen API do renderer sobre o player-stage, e quando o
+  // renderer sai por conta própria o Main ressincroniza a janela via
+  // PLAYER_VIEW_STATE publicado (B3-R4). Os bounds seguem sincronizados via
+  // setViewport e o motor reposiciona a janela — o ResizeObserver da viewport
+  // ajusta o HWND do mpv sem conflito de Z-order (a janela owned fica sempre
+  // acima do renderer).
   useEffect(() => {
     const onChange = (): void => {
       const fullscreen = document.fullscreenElement === stageRef.current;
