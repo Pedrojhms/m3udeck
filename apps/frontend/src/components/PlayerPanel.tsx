@@ -328,11 +328,13 @@ export function PlayerPanel({
   const canFullscreen = mediaActive && status !== 'error' && status !== 'ended';
   // PLAYER-OVERLAY-FE: no Modo Teatro e na Tela Cheia a janela Overlay cobre o
   // vídeo com a própria barra de controles — a barra do painel (status, seek,
-  // controles) seria duplicada embaixo e some. Mas a Overlay só existe com
-  // mídia ativa (o Main a destrói em idle/missing_binary): sem nada tocando,
-  // esconder a barra deixava o Teatro/Tela Cheia sem nenhum controle (B4).
-  // Os blocos de erro/reconexão permanecem visíveis (não são controles).
-  const controlsHidden = (theater || isFullscreen) && mediaActive;
+  // controles) seria duplicada embaixo e some. Mas a Overlay só fica visível
+  // quando a viewport tem mídia (!viewportEmpty): em idle/missing_binary/error
+  // a janela é escondida (e a Overlay junto, pelo listener 'hide' do Main),
+  // então esconder a barra nesses estados deixava o Teatro/Tela Cheia sem
+  // nenhum controle (B4/B4-R2). Os blocos de erro/reconexão permanecem
+  // visíveis (não são controles).
+  const controlsHidden = (theater || isFullscreen) && !viewportEmpty;
   // Feedback de pré/re-buffer (Marco 5, Ponto B): o selo mostra o percentual
   // sempre que bufferingPercent estiver presente e > 0, independente do
   // status — pré-buffer em 'loading' também mostra o número (decisão do

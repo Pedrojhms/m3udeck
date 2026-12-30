@@ -449,6 +449,28 @@ describe('PlayerPanel no Teatro/Tela Cheia: controles redundantes ocultos', () =
     expect(screen.getByTestId('player-status-row')).toBeInTheDocument();
     expect(screen.getByTestId('player-controls')).toBeInTheDocument();
   });
+
+  it('no Teatro com status error os controles do painel permanecem visíveis (a Overlay fica invisível junto)', () => {
+    // B4-R2: com 'error' a viewport fica vazia (viewportEmpty) e o Main esconde
+    // a janela — a Overlay se oculta pelo listener 'hide' do pai. Esconder a
+    // barra do painel nesse estado deixava a tela sem nenhum controle: só o
+    // bloco de erro e a tecla T como saída.
+    render(
+      <PlayerPanel
+        bridge={createMockBridge({ engineAvailable: true })}
+        selected={ITEM}
+        state={makeState({ status: 'error', errorMessage: 'falha de reprodução' })}
+        diagnostics={DIAGNOSTICS}
+        onDiagnostics={vi.fn()}
+        theater
+        onToggleTheater={vi.fn()}
+        playSignal={null}
+        fullscreenToggleRef={{ current: null }}
+      />,
+    );
+    expect(screen.getByTestId('player-controls')).toBeInTheDocument();
+    expect(screen.getByTestId('player-status-row')).toBeInTheDocument();
+  });
 });
 
 describe('atalho F sair da tela cheia com mídia idle (usePlayerShortcuts)', () => {
