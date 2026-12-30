@@ -2,9 +2,10 @@
 //
 // Sequência determinística:
 //   1. builda os contratos (@m3udeck/contracts);
-//   2. builda o backend Electron (tsc → apps/backend/dist/main.js + preload.cjs);
-//   3. sobe o Vite do frontend (apps/frontend) e espera a URL real do dev server;
-//   4. sobe o Electron com VITE_DEV_SERVER_URL apontando para o Vite.
+//   2. builda o core (@m3udeck/core — o backend importa via exports ./dist/*);
+//   3. builda o backend Electron (tsc → apps/backend/dist/main.js + preload.cjs);
+//   4. sobe o Vite do frontend (apps/frontend) e espera a URL real do dev server;
+//   5. sobe o Electron com VITE_DEV_SERVER_URL apontando para o Vite.
 //
 // Encerramento: Ctrl+C (ou exit do Electron) mata os dois filhos — o Main
 // intercepta `before-quit` e faz o dispose do mpv filho (zero processos órfãos).
@@ -92,8 +93,9 @@ function startVite() {
 }
 
 async function main() {
-  // Contratos e backend via tsc direto (npm.cmd não spawna sem shell no Windows).
+  // Contratos, core e backend via tsc direto (npm.cmd não spawna sem shell no Windows).
   await run(node, [tscBin, '-p', path.join(root, 'packages', 'contracts', 'tsconfig.json')]);
+  await run(node, [tscBin, '-p', path.join(root, 'packages', 'core', 'tsconfig.json')]);
   await run(node, [tscBin, '-p', path.join(root, 'apps', 'backend', 'tsconfig.json')]);
 
   const { child: vite, url } = await startVite();

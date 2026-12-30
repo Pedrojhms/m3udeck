@@ -9,8 +9,9 @@
 //     package.json        (name interno "m3udeck", main "dist/main.js",
 //                          type "module", deps de produção)
 //     dist/               (apps/backend/dist inteiro: main.js, preload.cjs,
-//                          catalog.js, store.js, sync.js, player-engine.js,
-//                          viewport-host.js, update.js, parser/*.js etc.)
+//                          catalog.js, player-engine.js, viewport-host.js,
+//                          update.js etc.; parser/store/sync/ids vivem em
+//                          @m3udeck/core, estagiado em node_modules)
 //     renderer/           (apps/frontend/dist — index.html + assets)
 //     node_modules/       (deps de produção + transitivas, resolvidas
 //                          recursivamente a partir do node_modules raiz)
@@ -26,12 +27,14 @@ const nodeModulesDir = path.join(repoRoot, 'node_modules');
 const backendDist = path.join(repoRoot, 'apps', 'backend', 'dist');
 const frontendDist = path.join(repoRoot, 'apps', 'frontend', 'dist');
 const contractsDir = path.join(repoRoot, 'packages', 'contracts');
+const coreDir = path.join(repoRoot, 'packages', 'core');
 
 for (const required of [
   path.join(backendDist, 'main.js'),
   path.join(backendDist, 'preload.cjs'),
   path.join(frontendDist, 'index.html'),
   path.join(contractsDir, 'dist', 'index.js'),
+  path.join(coreDir, 'dist', 'index.js'),
 ]) {
   if (!existsSync(required)) {
     throw new Error(`artefato ausente: ${required} — rode \`npm run build\` antes.`);
@@ -52,6 +55,10 @@ const productionDeps = {
   'react-dom': frontendPkg.dependencies['react-dom'],
   '@tanstack/react-virtual': frontendPkg.dependencies['@tanstack/react-virtual'],
   '@m3udeck/contracts': readPackage(contractsDir).version,
+  // O backend empacotado importa @m3udeck/core (parser/store/sync/ids); sem
+  // esta entrada o electron-builder não o copia para release-app/node_modules
+  // e o instalador falha com ERR_MODULE_NOT_FOUND ao iniciar.
+  '@m3udeck/core': readPackage(coreDir).version,
 };
 const optionalDeps = { 'electron-updater': 'latest' };
 // electron-builder exige range semver (>=4.0.0) no package.json do app

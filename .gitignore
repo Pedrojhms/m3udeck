@@ -17,7 +17,7 @@ build/
 *.log
 coverage/
 
-# Playlists reais de teste (nunca commitar; fixtures sintéticas em apps/backend/src/parser/test fixtures)
+# Playlists reais de teste (nunca commitar; fixtures sintéticas em packages/core/src/parser/fixtures)
 channels/
 
 # Worktrees do Kanban
