@@ -873,6 +873,15 @@ button:focus-visible {
   position: static;
   flex-basis: 100%;
   min-width: 0;
+  /* Listas longas (VOD MKV com 16+ legendas): sem teto o menu cresceria sem
+     limite, a viewport (flex 1 1 auto + min-height 0) colapsaria a 0×0 e o
+     excedente ficaria inalcançável (.player-stage:fullscreen não rola). */
+  max-height: min(40vh, 360px);
+  overflow-y: auto;
+  /* Itens não esticam pela faixa inteira (~1920px): teto + alinhamento à
+     direita, junto ao botão de faixas. */
+  max-width: 420px;
+  align-self: flex-end;
   margin-top: 6px;
   z-index: auto;
 }

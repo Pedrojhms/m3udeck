@@ -276,6 +276,37 @@ describe('PlayerPanel barra de controles unificada (FE-PLAYER-ICONS)', () => {
     expect(icon()).toHaveAttribute('data-icon', 'volume-muted');
   });
 
+  it('Ícone de volume: limites — 0 sem mudo vira muted; 33/34 e 66/67 nas fronteiras', () => {
+    const { bridge } = makeBridge();
+    const panel = (state: PlayerState) => (
+      <PlayerPanel
+        bridge={bridge}
+        selected={MOVIE}
+        state={state}
+        diagnostics={DIAGNOSTICS}
+        onDiagnostics={vi.fn()}
+        theater={false}
+        onToggleTheater={vi.fn()}
+        playSignal={null}
+        fullscreenToggleRef={{ current: null }}
+      />
+    );
+    const icon = () =>
+      screen.getByTestId('mute-toggle').querySelector('svg') as SVGElement;
+    const cases: Array<[number, boolean, string]> = [
+      [0, false, 'volume-muted'], // volume 0 sem mudo também é muted
+      [33, false, 'volume-low'],
+      [34, false, 'volume-medium'],
+      [66, false, 'volume-medium'],
+      [67, false, 'volume-high'],
+    ];
+    for (const [volume, muted, expected] of cases) {
+      cleanup();
+      render(panel(makeState({ volume, muted })));
+      expect(icon(), `volume ${volume}`).toHaveAttribute('data-icon', expected);
+    }
+  });
+
   it('Menu de faixas: botão abre o popover e seleciona áudio/legenda', async () => {
     const { bridge, calls } = makeBridge();
     renderPanel(bridge, makeState());

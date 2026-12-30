@@ -217,6 +217,33 @@ describe('HUD de tela cheia com auto-hide (Marco 5, Ponto E-FE)', () => {
     expect(screen.queryByTestId('hud-bottom')).not.toBeInTheDocument();
   });
 
+  it('duplo clique sai da tela cheia mesmo com mídia idle (mesma regra do botão e do atalho F)', () => {
+    const bridge = createMockBridge({ engineAvailable: true });
+    const panel = (state: PlayerState) => (
+      <PlayerPanel
+        bridge={bridge}
+        selected={ITEM}
+        state={state}
+        diagnostics={DIAGNOSTICS}
+        onDiagnostics={vi.fn()}
+        theater={false}
+        onToggleTheater={vi.fn()}
+        playSignal={null}
+        fullscreenToggleRef={{ current: null }}
+      />
+    );
+    const { rerender } = render(panel(makeState()));
+    enterFullscreen();
+    expect(document.fullscreenElement).toBe(screen.getByTestId('player-stage'));
+
+    // Mídia cai para idle em tela cheia: canFullscreen=false, mas o duplo
+    // clique ainda deve sair (guard: !canFullscreen && !fullscreenElement).
+    rerender(panel(makeState({ status: 'idle' })));
+    fireEvent.doubleClick(screen.getByTestId('player-viewport'));
+    expect(document.fullscreenElement).toBeNull();
+    expect(screen.queryByTestId('hud-bottom')).not.toBeInTheDocument();
+  });
+
   it('HUD traz seek com faixa de buffer, ±10s, volume, mudo e faixas', () => {
     renderPanel(
       makeState({

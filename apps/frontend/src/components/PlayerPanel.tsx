@@ -338,8 +338,10 @@ export function PlayerPanel({
     scheduleHudHide();
   };
   // Duplo clique no vídeo alterna a tela cheia (além de Esc e do botão).
+  // Em tela cheia com mídia idle o duplo clique também sai (mesma regra do
+  // botão de sair e do atalho F).
   const onViewportDoubleClick = () => {
-    if (!canFullscreen) return;
+    if (!canFullscreen && !document.fullscreenElement) return;
     toggleFullscreen();
   };
 
@@ -568,8 +570,9 @@ export function PlayerPanel({
             {/* Barra unificada no HUD: mesmos controles da barra do painel com
                 prefixo hud- nos testids; o botão de tela cheia é "sair" e
                 mantém o testid essencial hud-exit-btn. Sem teatro no HUD (o
-                catálogo já está recolhido). O popover de faixas abre para
-                BAIXO, fora da viewport. */}
+                catálogo já está recolhido). No HUD o menu de faixas não abre
+                como popover absoluto (sairia da tela / cobriria a viewport):
+                flui como linha própria da barra (.tracks-menu-flow). */}
             <PlayerControlsBar
               bridge={bridge}
               state={state}

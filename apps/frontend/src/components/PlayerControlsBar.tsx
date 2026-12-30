@@ -21,7 +21,10 @@ import {
 // (apenas quando seekable), parar (■) e volume + mudo (slider compacto ao lado
 // do botão de ícone — nunca popover, que a janela nativa mpv --wid cobriria).
 // Grupo direito: botão de faixas (áudio/legendas) com popover escuro abrindo
-// para BAIXO (fora da .player-viewport), modo teatro e tela cheia.
+// para BAIXO (fora da .player-viewport); no HUD de tela cheia o menu não
+// pode abrir sobre a janela mpv nem fora da tela, então flui como linha
+// própria da barra (.tracks-menu-flow, com teto de altura e rolagem), modo
+// teatro e tela cheia.
 //
 // O componente está presente em dois pontos do DOM a cada render (barra do painel
 // + barra do HUD em tela cheia), então todo data-testid recebe o prefixo
