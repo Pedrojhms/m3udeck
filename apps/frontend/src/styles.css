@@ -649,13 +649,20 @@ button:focus-visible {
   gap: 8px;
 }
 
+/* Modo teatro na barra unificada: botão de ícone 36×36, mesmo padrão dos
+   demais .icon-btn (acabamento de acento quando ativo). */
 .theater-btn {
-  border: 1px solid var(--border);
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
   border-radius: 8px;
-  padding: 4px 10px;
-  font-size: 12px;
   cursor: pointer;
 }
 
@@ -756,29 +763,133 @@ button:focus-visible {
   font-size: 13px;
 }
 
+/* Barra de controles unificada (FE-PLAYER-ICONS): grupo esquerdo (play/pause
+   unificado, ±10 s, parar, volume+mute) e grupo direito (faixas, teatro, tela
+   cheia). Botões de ícone com área clicável ≥ 36×36 px; hover/focus-visible/
+   disabled consistentes com a paleta do M3UDeck. */
 .player-controls {
   display: flex;
-  /* Wrap limpo: os quatro botões sempre cabem sem scroll horizontal nem
-     corte do rótulo "Tela cheia" (min-width: max-content + nowrap). */
-  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
-.player-controls button {
-  flex: 1 1 auto;
-  min-width: max-content;
-  white-space: nowrap;
+.controls-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
-.player-volume {
+.controls-right {
+  margin-left: auto;
+}
+
+.icon-btn {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.icon-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.icon-btn .icon {
+  display: block;
+}
+
+/* Play/pause unificado: botão de destaque (círculo de acento). */
+.icon-btn-play {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  border-radius: 999px;
+  background: var(--accent-strong);
+  color: #fff;
+}
+
+.icon-btn-play:hover:not(:disabled) {
+  background: var(--accent);
+}
+
+/* Volume + mudo: slider compacto ao lado do botão de ícone — nunca popover,
+   que a janela nativa mpv --wid cobriria quando abrisse para cima. */
+.volume-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.volume-group input[type='range'] {
+  width: 96px;
+  padding: 0;
+}
+
+/* Menu de faixas (áudio/legendas): popover escuro abrindo para BAIXO, fora da
+   .player-viewport (a barra vive abaixo do viewport no painel/teatro/HUD). */
+.tracks-wrap {
+  position: relative;
+}
+
+.tracks-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  min-width: 230px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 2px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(13, 17, 23, 0.97);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
 }
 
-.player-volume input[type='range'] {
+.tracks-menu-heading {
+  margin: 4px 4px 2px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.tracks-menu button {
   width: 100%;
-  padding: 0;
+  text-align: left;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 13px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tracks-menu button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.tracks-menu button[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .player-error {
@@ -861,14 +972,11 @@ button:focus-visible {
   gap: 8px;
 }
 
-.hud-volume-field {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.hud-exit-btn {
-  flex-shrink: 0;
+/* A barra unificada ocupa a largura da faixa inferior do HUD (o seek fica
+   acima); o botão de sair é o ícone de tela cheia da barra (hud-exit-btn). */
+.player-stage-hud-bottom .player-controls {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 /* Placeholder amigável dentro da caixa do player quando nada está tocando
@@ -1065,11 +1173,6 @@ button:focus-visible {
   flex: 1;
   width: 100%;
   padding: 0;
-}
-
-.player-seek button {
-  flex-shrink: 0;
-  min-width: 52px;
 }
 
 /* Selo "Ao vivo" dentro da barra de estado (junto do selo de estado). */
@@ -1280,13 +1383,9 @@ button:focus-visible {
 }
 
 .player-panel.theater .player-controls { justify-content: center; }
-.player-panel.theater .player-controls button { flex: 0 1 auto; }
+.player-panel.theater .controls-right { margin-left: 0; }
 .player-panel.theater .player-seek { width: 100%; }
 .player-panel.theater .player-status-row { justify-content: center; }
-.player-panel.theater .player-volume {
-  align-self: center;
-  width: min(420px, 100%);
-}
 .player-panel.theater .player-now {
   align-self: center;
   text-align: center;

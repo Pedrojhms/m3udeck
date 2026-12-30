@@ -153,22 +153,23 @@ describe('viewport vazia', () => {
 });
 
 describe('controles sem overflow e estados desabilitados', () => {
-  it('a barra de controles agrupa Reproduzir/Pausar/Parar/Tela cheia', () => {
+  it('a barra de controles agrupa o play unificado, parar e tela cheia', () => {
     renderPanel(makeState({ status: 'playing' }));
     const controls = screen.getByTestId('player-controls');
-    for (const testid of ['play-btn', 'pause-btn', 'stop-btn', 'fullscreen-btn']) {
+    for (const testid of ['play-btn', 'stop-btn', 'fullscreen-btn']) {
       expect(controls).toContainElement(screen.getByTestId(testid));
     }
-    expect(screen.getByTestId('play-btn')).toHaveTextContent('Reproduzir');
-    expect(screen.getByTestId('pause-btn')).toHaveTextContent('Pausar');
-    expect(screen.getByTestId('stop-btn')).toHaveTextContent('Parar');
-    expect(screen.getByTestId('fullscreen-btn')).toHaveTextContent('Tela cheia');
+    // Ícones sem rótulo de texto: a ação vem do aria-label PT-BR + atalho.
+    expect(screen.getByTestId('play-btn')).toHaveAttribute('aria-label', 'Pausar (Espaço)');
+    expect(screen.getByTestId('stop-btn')).toHaveAttribute('aria-label', 'Parar');
+    expect(screen.getByTestId('fullscreen-btn')).toHaveAttribute('aria-label', 'Ativar tela cheia');
   });
 
-  it('botões dos controles não quebram linha nem cortam rótulo (CSS nowrap)', () => {
+  it('botões de ícone têm área clicável ≥ 36×36 e a barra quebra linha sem cortar', () => {
     expect(ruleBody('.player-controls')).toMatch(/flex-wrap:\s*wrap/);
-    expect(ruleBody('.player-controls button')).toMatch(/white-space:\s*nowrap/);
-    expect(ruleBody('.player-controls button')).toMatch(/min-width:\s*max-content/);
+    expect(ruleBody('.icon-btn')).toMatch(/width:\s*36px/);
+    expect(ruleBody('.icon-btn')).toMatch(/height:\s*36px/);
+    expect(ruleBody('.icon-btn')).toMatch(/min-width:\s*36px/);
   });
 
   it('Reproduzir e Tela cheia desabilitados quando o motor falta', () => {

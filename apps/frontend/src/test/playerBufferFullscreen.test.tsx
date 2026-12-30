@@ -181,8 +181,8 @@ describe('HUD de tela cheia com auto-hide (Marco 5, Ponto E-FE)', () => {
     advanceHudTimers(5000);
     expect(screen.getByTestId('hud-top')).toBeInTheDocument();
     expect(screen.getByTestId('hud-bottom')).toBeInTheDocument();
-    // O botão de retomar aparece no lugar de Pausar.
-    expect(screen.getByTestId('hud-play-btn')).toHaveTextContent('Retomar');
+    // O botão unificado mostra o ícone de retomar (aria-label PT-BR + atalho).
+    expect(screen.getByTestId('hud-play-btn')).toHaveAttribute('aria-label', 'Retomar (Espaço)');
   });
 
   it('botão "Sair da tela cheia" encerra o fullscreen e remove o HUD', () => {
@@ -233,11 +233,15 @@ describe('HUD de tela cheia com auto-hide (Marco 5, Ponto E-FE)', () => {
     expect(screen.getByTestId('hud-seek-slider')).toBeInTheDocument();
     expect(screen.getByTestId('hud-seek-back-btn')).toBeInTheDocument();
     expect(screen.getByTestId('hud-seek-forward-btn')).toBeInTheDocument();
-    expect(screen.getByTestId('hud-play-btn')).toHaveTextContent('Pausar');
+    expect(screen.getByTestId('hud-play-btn')).toHaveAttribute('aria-label', 'Pausar (Espaço)');
     expect(screen.getByTestId('hud-volume-slider')).toBeInTheDocument();
     expect(screen.getByTestId('hud-mute-toggle')).toBeInTheDocument();
-    expect(screen.getByTestId('hud-audio-select')).toBeInTheDocument();
-    expect(screen.getByTestId('hud-sub-select')).toBeInTheDocument();
+    // Faixas: botão de ícone que abre o popover (sem <select> largos).
+    expect(screen.getByTestId('hud-tracks-btn')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('hud-tracks-btn'));
+    expect(screen.getByTestId('hud-tracks-menu')).toBeInTheDocument();
+    expect(screen.getByTestId('hud-audio-track-option-1')).toBeInTheDocument();
+    expect(screen.getByTestId('hud-sub-track-option-2')).toBeInTheDocument();
   });
 
   it('controles do HUD acionam o bridge (pausar, ±10s, mudo)', async () => {
