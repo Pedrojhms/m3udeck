@@ -276,10 +276,15 @@ export function PlayerPanel({
     const element = stageRef.current;
     if (!element) return;
     if (document.fullscreenElement) {
-      void document.exitFullscreen().catch(() => undefined);
+      void document.exitFullscreen().catch((error: unknown) => {
+        console.error('[player] saída da tela cheia falhou:', error);
+      });
     } else {
       const request = element.requestFullscreen?.();
-      if (request) void request.catch(() => undefined);
+      if (request)
+        void request.catch((error: unknown) => {
+          console.error('[player] entrada em tela cheia falhou:', error);
+        });
     }
   };
 

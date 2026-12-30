@@ -188,6 +188,53 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
   // O estado é guardado no Main para a Overlay ler ao montar (a janela é
   // criada lazy, depois da principal, e pode nascer a qualquer momento).
   let lastViewState: PlayerViewState = { theater: false, fullscreen: false };
+  /** Guarda o estado de view e o broadcasta às janelas com página. */
+  const publishViewState = (state: PlayerViewState): void => {
+    lastViewState = state;
+    // Broadcast para todas as janelas com página (a Overlay recebe; a janela
+    // da viewport não tem página e é pulada — mesma regra do broadcast de
+    // PLAYER_STATE_CHANGED).
+    const viewportWin = deps.viewport?.getWindow() ?? null;
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (viewportWin !== null && win.id === viewportWin.id) continue;
+      win.webContents.send(IPC_CHANNELS.PLAYER_VIEW_STATE, lastViewState);
+    }
+  };
+  /**
+   * Sincroniza o DOM da janela principal com o estado de tela cheia do Main
+   * (B1-R3): o clique acontece na janela Overlay, então o requestFullscreen
+   * do renderer chega ao documento principal sem user activation e pendura;
+   * com `userGesture: true` o gesto é simulado, o fullscreenchange dispara e
+   * os caminhos existentes (Esc, F, duplo clique, botão de sair) continuam
+   * coerentes com a janela.
+   */
+  const syncRendererFullscreen = (win: BrowserWindow, enter: boolean): void => {
+    const script = enter
+      ? 'document.querySelector(".player-stage")?.requestFullscreen()'
+      : 'document.exitFullscreen()';
+    void win.webContents
+      .executeJavaScript(script, true)
+      .catch((error: unknown) => {
+        console.error('[ipc] sincronia de tela cheia falhou:', error);
+      });
+  };
+  /**
+   * Alterna a tela cheia da janela principal e sincroniza o DOM quando a
+   * transição terminar. Pedir fullscreen em plena transição descarta o
+   * render frame (probe Electron), por isso a sync espera o evento
+   * enter/leave-full-screen da própria janela.
+   */
+  const toggleMainFullscreen = (win: BrowserWindow, next: boolean): void => {
+    const eventName = next ? 'enter-full-screen' : 'leave-full-screen';
+    const onFull = (): void => syncRendererFullscreen(win, next);
+    win.once(eventName, onFull);
+    try {
+      win.setFullScreen(next);
+    } catch (error) {
+      win.removeListener(eventName, onFull);
+      console.error('[ipc] setFullScreen falhou:', error);
+    }
+  };
   ipcMain.handle(IPC_CHANNELS.PLAYER_OVERLAY_COMMAND, (event, command: unknown) => {
     if (
       command !== 'toggle-theater' &&
@@ -200,25 +247,36 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     const overlayWin = deps.overlay?.getWindow() ?? null;
     if (overlayWin !== null && event.sender !== overlayWin.webContents) return;
     const mainWindow = deps.getMainWindow?.() ?? null;
-    if (mainWindow !== null && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send(IPC_CHANNELS.PLAYER_OVERLAY_COMMAND, command);
+    if (mainWindow === null || mainWindow.isDestroyed()) return;
+    if (command === 'toggle-fullscreen') {
+      // B1-R3: a tela cheia é alternada pelo próprio Main — o setFullScreen
+      // do BrowserWindow não exige user activation (o requestFullscreen do
+      // renderer pendura sem gesto, pois o clique é na janela Overlay). O
+      // DOM da principal é sincronizado ao fim da transição para o estado da
+      // UI (fullscreenchange → ícones, controles, estado de view publicado).
+      const next = !mainWindow.isFullScreen();
+      toggleMainFullscreen(mainWindow, next);
+      publishViewState({ ...lastViewState, fullscreen: next });
+      return;
     }
+    if (command === 'exit-fullscreen') {
+      // Sem a janela cheia não há o que sair — evita sincronia à toa.
+      if (!mainWindow.isFullScreen()) return;
+      toggleMainFullscreen(mainWindow, false);
+      publishViewState({ ...lastViewState, fullscreen: false });
+      return;
+    }
+    // toggle-theater: estado puro de UI da janela principal, sem gesto —
+    // segue repassado ao renderer.
+    mainWindow.webContents.send(IPC_CHANNELS.PLAYER_OVERLAY_COMMAND, command);
   });
   ipcMain.handle(IPC_CHANNELS.PLAYER_VIEW_STATE, (_event, state: unknown) => {
     if (typeof state !== 'object' || state === null) throw new Error('Estado de view inválido');
     const candidate = state as Partial<PlayerViewState>;
-    lastViewState = {
+    publishViewState({
       theater: candidate.theater === true,
       fullscreen: candidate.fullscreen === true,
-    };
-    // Broadcast para todas as janelas com página (a Overlay recebe; a janela
-    // da viewport não tem página e é pulada — mesma regra do broadcast de
-    // PLAYER_STATE_CHANGED).
-    const viewportWin = deps.viewport?.getWindow() ?? null;
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (viewportWin !== null && win.id === viewportWin.id) continue;
-      win.webContents.send(IPC_CHANNELS.PLAYER_VIEW_STATE, lastViewState);
-    }
+    });
   });
   ipcMain.handle(IPC_CHANNELS.PLAYER_GET_VIEW_STATE, () => ({ ...lastViewState }));
 

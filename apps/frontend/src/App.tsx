@@ -70,18 +70,18 @@ export function App() {
     void bridge.player.setViewState?.({ theater, fullscreen });
   }, [bridge, theater, fullscreen]);
 
-  // Comandos enviados pela janela Overlay (PLAYER_OVERLAY_COMMAND): teatro,
-  // tela cheia e sair da tela cheia.
+  // Comandos enviados pela janela Overlay (PLAYER_OVERLAY_COMMAND). Tela
+  // cheia e sair dela agora são alternados pelo próprio processo principal
+  // (B1-R3: o setFullScreen do BrowserWindow não exige user activation — o
+  // clique acontece na janela Overlay, então o requestFullscreen do renderer
+  // penduraria sem gesto); aqui só chega o teatro, estado puro de UI da
+  // janela principal.
   useEffect(() => {
     const unsubscribe = bridge.player.onOverlayCommand?.((command) => {
       if (command === 'toggle-theater') toggleTheater();
-      else if (command === 'toggle-fullscreen') toggleFullscreen();
-      else if (command === 'exit-fullscreen' && document.fullscreenElement != null) {
-        void document.exitFullscreen?.();
-      }
     });
     return unsubscribe;
-  }, [bridge, toggleTheater, toggleFullscreen]);
+  }, [bridge, toggleTheater]);
 
   // Reprodução em 1 ação: seleciona e sinaliza o PlayerPanel para dar play
   // imediatamente (duplo clique na linha, Enter no item selecionado, botão ▶).
