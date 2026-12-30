@@ -15,9 +15,6 @@ import { PlayerControlsBar } from './PlayerControlsBar.js';
 /** Máximo de tentativas de reconexão ao vivo (espelha RECONNECT_MAX_ATTEMPTS do backend). */
 const RECONNECT_MAX_ATTEMPTS = 3;
 
-/** Auto-hide do HUD de tela cheia: some após este período sem movimento do mouse. */
-const HUD_AUTO_HIDE_MS = 3000;
-
 /** Rótulos legíveis (PT-BR) dos estados do contrato — nunca exibir códigos crus. */
 const STATUS_LABELS: Record<PlayerStatus, string> = {
   idle: 'Pronto',
@@ -43,6 +40,12 @@ interface PlayerPanelProps {
   playSignal?: { item: MediaItem; nonce: number } | null;
   /** O App registra aqui o toggle de tela cheia para o atalho global F. */
   fullscreenToggleRef?: RefObject<(() => void) | null>;
+  /**
+   * PLAYER-OVERLAY-FE: informa quando a tela cheia do stage muda (botão, F,
+   * duplo clique, Esc/navegador) para o App publicar o estado de view à
+   * janela Overlay.
+   */
+  onFullscreenChange?: (fullscreen: boolean) => void;
 }
 
 function formatSeconds(value: number): string {
@@ -96,6 +99,7 @@ export function PlayerPanel({
   onToggleTheater = () => {},
   playSignal = null,
   fullscreenToggleRef,
+  onFullscreenChange,
 }: PlayerPanelProps) {
   // Erros de ação (play/pause/seek/volume/tela cheia) aparecem junto dos
   // controles; erros do fluxo do binário aparecem dentro do aviso guiado.
@@ -107,18 +111,10 @@ export function PlayerPanel({
   // positionSec vindo do estado até o usuário soltar (commit no release).
   const [seekDrag, setSeekDrag] = useState<number | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
-  // Container dedicado da tela cheia: viewport + HUD dockado. O requestFullscreen
-  // é chamado sobre o stage (a janela owned do mpv fica sempre acima do
-  // renderer — restrição Win32 — então o HUD nunca é overlay sobre o vídeo).
+  // Container dedicado da tela cheia: só a viewport. O requestFullscreen é
+  // chamado sobre o stage; o HUD sobre o vídeo agora é a janela Overlay
+  // (PLAYER-OVERLAY-FE) — o painel não docka mais faixas dentro do stage.
   const stageRef = useRef<HTMLDivElement | null>(null);
-  // HUD de tela cheia: visível por padrão; auto-hide após 3s sem movimento do
-  // mouse (permanece visível com o mouse sobre as faixas, foco dentro do
-  // stage ou mídia pausada).
-  const [hudVisible, setHudVisible] = useState(true);
-  const mouseOverHudRef = useRef(false);
-  const focusInStageRef = useRef(false);
-  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isPausedRef = useRef(false);
   // Última requisição de play em estrutura: o retry a repete.
   const [lastRequest, setLastRequest] = useState<PlayMediaRequest | null>(null);
 
@@ -138,8 +134,6 @@ export function PlayerPanel({
   const invalidBinary = diagnostics?.status === 'invalid_binary';
 
   const status = state?.status ?? 'idle';
-  const isPaused = status === 'paused';
-  isPausedRef.current = isPaused;
   // `seekable` é a verdade do contrato; o fallback por duração cobre snapshots
   // antigos (retrocompatibilidade). seekable === false → selo "Ao vivo".
   const seekEnabled = state?.seekable ?? (state?.durationSec != null && state.durationSec > 0);
@@ -270,7 +264,9 @@ export function PlayerPanel({
   // de Z-order (a janela owned fica sempre acima do renderer).
   useEffect(() => {
     const onChange = (): void => {
-      setIsFullscreen(document.fullscreenElement === stageRef.current);
+      const fullscreen = document.fullscreenElement === stageRef.current;
+      setIsFullscreen(fullscreen);
+      onFullscreenChange?.(fullscreen);
     };
     document.addEventListener('fullscreenchange', onChange);
     return () => document.removeEventListener('fullscreenchange', onChange);
@@ -287,56 +283,6 @@ export function PlayerPanel({
     }
   };
 
-  // Auto-hide do HUD: agenda o esconder após HUD_AUTO_HIDE_MS sem movimento
-  // do mouse. Mouse sobre as faixas, foco dentro do stage (focus-within) ou
-  // mídia pausada seguram o HUD visível; movimento do mouse ou tecla no
-  // stage reagenda e volta a mostrar as faixas. O pass-through de mousemove
-  // e duplo clique sobre o vídeo para o DOM do renderer é responsabilidade
-  // do card de engine t_411f6481 (setIgnoreMouseEvents na janela owned).
-  const cancelHudHide = useCallback(() => {
-    if (hideTimerRef.current != null) {
-      clearTimeout(hideTimerRef.current);
-      hideTimerRef.current = null;
-    }
-  }, []);
-  const scheduleHudHide = useCallback(() => {
-    cancelHudHide();
-    hideTimerRef.current = setTimeout(() => {
-      hideTimerRef.current = null;
-      if (!mouseOverHudRef.current && !focusInStageRef.current && !isPausedRef.current) {
-        setHudVisible(false);
-      }
-    }, HUD_AUTO_HIDE_MS);
-  }, [cancelHudHide]);
-
-  const onStageMouseMove = () => {
-    setHudVisible(true);
-    scheduleHudHide();
-  };
-  // Teclado: qualquer tecla no stage revela o HUD e reinicia o auto-hide.
-  const onStageKeyDown = () => {
-    setHudVisible(true);
-    scheduleHudHide();
-  };
-  // focus-within: foco dentro do stage (ex.: tabulando nos controles do HUD)
-  // segura o HUD visível; ao sair do foco o auto-hide volta a contar.
-  const onStageFocus = () => {
-    focusInStageRef.current = true;
-    setHudVisible(true);
-    cancelHudHide();
-  };
-  const onStageBlur = () => {
-    focusInStageRef.current = false;
-    scheduleHudHide();
-  };
-  const onHudMouseEnter = () => {
-    mouseOverHudRef.current = true;
-    cancelHudHide();
-  };
-  const onHudMouseLeave = () => {
-    mouseOverHudRef.current = false;
-    scheduleHudHide();
-  };
   // Duplo clique no vídeo alterna a tela cheia (além de Esc e do botão).
   // Em tela cheia com mídia idle o duplo clique também sai (mesma regra do
   // botão de sair e do atalho F).
@@ -344,32 +290,6 @@ export function PlayerPanel({
     if (!canFullscreen && !document.fullscreenElement) return;
     toggleFullscreen();
   };
-
-  // Ciclo de vida do HUD na tela cheia: entrar volta as faixas visíveis e
-  // agenda o auto-hide; sair limpa o timer pendente.
-  useEffect(() => {
-    if (!isFullscreen) {
-      cancelHudHide();
-      mouseOverHudRef.current = false;
-      focusInStageRef.current = false;
-      return;
-    }
-    setHudVisible(true);
-    scheduleHudHide();
-    return cancelHudHide;
-  }, [isFullscreen, cancelHudHide, scheduleHudHide]);
-
-  // Mídia pausada segura o HUD visível; ao retomar, o auto-hide recomeça a
-  // contar a partir de agora.
-  useEffect(() => {
-    if (!isFullscreen) return;
-    if (isPaused) {
-      cancelHudHide();
-      setHudVisible(true);
-    } else {
-      scheduleHudHide();
-    }
-  }, [isPaused, isFullscreen, cancelHudHide, scheduleHudHide]);
 
   // O slider absoluto só faz sentido com duração conhecida; ao vivo com DVR
   // (seekable sem duração) mantém apenas os saltos relativos ±10s. Em erro os
@@ -406,6 +326,11 @@ export function PlayerPanel({
     (seekEnabled || state?.durationSec != null);
   // Tela cheia só com mídia ativa: sem nada tocando não há o que ampliar.
   const canFullscreen = mediaActive && status !== 'error' && status !== 'ended';
+  // PLAYER-OVERLAY-FE: no Modo Teatro e na Tela Cheia a janela Overlay cobre o
+  // vídeo com a própria barra de controles — a barra do painel (status, seek,
+  // controles) seria duplicada embaixo e some. Os blocos de erro/reconexão
+  // permanecem visíveis (não são controles).
+  const controlsHidden = theater || isFullscreen;
   // Feedback de pré/re-buffer (Marco 5, Ponto B): o selo mostra o percentual
   // sempre que bufferingPercent estiver presente e > 0, independente do
   // status — pré-buffer em 'loading' também mostra o número (decisão do
@@ -471,51 +396,17 @@ export function PlayerPanel({
         <h2>Player</h2>
       </div>
 
-      {/* Player stage: container dedicado da viewport + HUD de tela cheia.
-          O mpv é uma janela owned sempre acima do renderer (restrição Win32),
-          então o HUD é dockado em faixas acima/abaixo do vídeo — nunca overlay
-          sobre ele. Com o HUD oculto as faixas saem do fluxo e o vídeo ocupa
-          100% do stage. O requestFullscreen() é chamado sobre o stage; o
-          ResizeObserver da viewport continua sincronizando as bounds do mpv.
-          Sem mídia tocando, o placeholder amigável aparece dentro da caixa e
-          o motor recebe visible: false para não cobrir o texto. */}
+      {/* Player stage: container da viewport. O HUD sobre o vídeo é a janela
+          Overlay (PLAYER-OVERLAY-FE) — o painel não docka mais faixas dentro
+          do stage nem redimensiona o vídeo na tela cheia. O requestFullscreen()
+          é chamado sobre o stage; o ResizeObserver da viewport continua
+          sincronizando as bounds do mpv. Sem mídia tocando, o placeholder
+          amigável aparece dentro da caixa e o motor recebe visible: false. */}
       <div
         className={`player-stage${isFullscreen ? ' fullscreen' : ''}`}
         data-testid="player-stage"
         ref={stageRef}
-        onMouseMove={onStageMouseMove}
-        onKeyDown={onStageKeyDown}
-        onFocus={onStageFocus}
-        onBlur={onStageBlur}
       >
-        {isFullscreen && hudVisible ? (
-          <div
-            className="player-stage-hud player-stage-hud-top"
-            data-testid="hud-top"
-            onMouseEnter={onHudMouseEnter}
-            onMouseLeave={onHudMouseLeave}
-          >
-            <span className="hud-title" data-testid="hud-title">
-              {state?.currentTitle ?? selected?.title ?? ''}
-            </span>
-            <span className="hud-status-group">
-              <span className={`player-status-badge status-${status}`} data-testid="hud-status">
-                {statusText}
-              </span>
-              {showLiveBadge ? (
-                <span className="player-live" data-testid="hud-live">
-                  Ao vivo
-                </span>
-              ) : null}
-            </span>
-            {showClock ? (
-              <span className="player-time" data-testid="hud-clock">
-                {formatSeconds(state?.positionSec ?? 0)}
-                {state?.durationSec != null ? ` / ${formatSeconds(state.durationSec)}` : ''}
-              </span>
-            ) : null}
-          </div>
-        ) : null}
         <div
           className="player-viewport"
           data-testid="player-viewport"
@@ -529,71 +420,6 @@ export function PlayerPanel({
             </p>
           ) : null}
         </div>
-        {isFullscreen && hudVisible ? (
-          <div
-            className="player-stage-hud player-stage-hud-bottom"
-            data-testid="hud-bottom"
-            onMouseEnter={onHudMouseEnter}
-            onMouseLeave={onHudMouseLeave}
-          >
-            {showSeekBar ? (
-              <span className="seek-track hud-seek-track">
-                {bufferStyle != null ? (
-                  <span
-                    className="seek-buffer-band"
-                    data-testid="hud-seek-buffer-band"
-                    style={bufferStyle}
-                    aria-hidden="true"
-                  />
-                ) : null}
-                <input
-                  type="range"
-                  min={0}
-                  max={state?.durationSec ?? 0}
-                  step={1}
-                  data-testid="hud-seek-slider"
-                  aria-label="Posição da reprodução"
-                  value={seekDrag ?? Math.min(state?.positionSec ?? 0, state?.durationSec ?? 0)}
-                  onChange={(event) => setSeekDrag(Number(event.target.value))}
-                  onPointerUp={() => {
-                    if (seekDrag != null) commitSeek(seekDrag);
-                  }}
-                  onKeyUp={() => {
-                    if (seekDrag != null) commitSeek(seekDrag);
-                  }}
-                  onBlur={() => {
-                    if (seekDrag != null) commitSeek(seekDrag);
-                  }}
-                />
-              </span>
-            ) : null}
-            {/* Barra unificada no HUD: mesmos controles da barra do painel com
-                prefixo hud- nos testids; o botão de tela cheia é "sair" e
-                mantém o testid essencial hud-exit-btn. Sem teatro no HUD (o
-                catálogo já está recolhido). No HUD o menu de faixas não abre
-                como popover absoluto (sairia da tela / cobriria a viewport):
-                flui como linha própria da barra (wrapper .tracks-menu-row +
-                .tracks-menu-flow). */}
-            <PlayerControlsBar
-              bridge={bridge}
-              state={state}
-              selected={selected}
-              missingBinary={missingBinary}
-              showSkipButtons={showSeekControls}
-              canFullscreen={mediaActive}
-              isFullscreen
-              theater={theater}
-              onToggleTheater={onToggleTheater}
-              onToggleFullscreen={toggleFullscreen}
-              onPlay={play}
-              run={run}
-              idPrefix="hud-"
-              fullscreenTestId="hud-exit-btn"
-              hideTheater
-              hud
-            />
-          </div>
-        ) : null}
       </div>
 
       {missingBinary ? (
@@ -724,24 +550,26 @@ export function PlayerPanel({
           fica FORA da região — o motor emite a cada segundo inteiro e
           aria-atomic anunciaria "1:23 / 45:00" a cada tick. O wrapper flex
           preserva a mesma linha visual. */}
-      <div className="player-status-row" data-testid="player-status-row">
-        <div className="player-status" data-testid="player-status-bar" role="status" aria-live="polite">
-          <span className={`player-status-badge status-${status}`} data-testid="player-status">
-            {statusText}
-          </span>
-          {showLiveBadge ? (
-            <span className="player-live" data-testid="player-live">
-              Ao vivo
+      {!controlsHidden && (
+        <div className="player-status-row" data-testid="player-status-row">
+          <div className="player-status" data-testid="player-status-bar" role="status" aria-live="polite">
+            <span className={`player-status-badge status-${status}`} data-testid="player-status">
+              {statusText}
+            </span>
+            {showLiveBadge ? (
+              <span className="player-live" data-testid="player-live">
+                Ao vivo
+              </span>
+            ) : null}
+          </div>
+          {showClock ? (
+            <span className="player-time" data-testid="player-time">
+              {formatSeconds(state?.positionSec ?? 0)}
+              {state?.durationSec != null ? ` / ${formatSeconds(state.durationSec)}` : ''}
             </span>
           ) : null}
         </div>
-        {showClock ? (
-          <span className="player-time" data-testid="player-time">
-            {formatSeconds(state?.positionSec ?? 0)}
-            {state?.durationSec != null ? ` / ${formatSeconds(state.durationSec)}` : ''}
-          </span>
-        ) : null}
-      </div>
+      )}
 
       {reconnecting ? (
         <p className="player-indicator player-reconnect" data-testid="player-reconnect" role="status">
@@ -788,7 +616,7 @@ export function PlayerPanel({
         </div>
       ) : null}
 
-      {showSeekControls ? (
+      {!controlsHidden && showSeekControls ? (
         <div className="player-seek">
           {showSeekBar ? (
             <span className="seek-track">
@@ -826,21 +654,24 @@ export function PlayerPanel({
 
       {/* Barra de controles unificada (FE-PLAYER-ICONS): play/pause por ícone,
           ±10 s quando seekable, parar, volume+mute, faixas (popover), teatro e
-          tela cheia. Os erros de ação ficam logo abaixo. */}
-      <PlayerControlsBar
-        bridge={bridge}
-        state={state}
-        selected={selected}
-        missingBinary={missingBinary}
-        showSkipButtons={showSeekControls}
-        canFullscreen={canFullscreen}
-        isFullscreen={isFullscreen}
-        theater={theater}
-        onToggleTheater={onToggleTheater}
-        onToggleFullscreen={toggleFullscreen}
-        onPlay={play}
-        run={run}
-      />
+          tela cheia. Os erros de ação ficam logo abaixo. No teatro/tela cheia
+          a barra do painel some (a Overlay cobre o vídeo com a própria barra). */}
+      {!controlsHidden && (
+        <PlayerControlsBar
+          bridge={bridge}
+          state={state}
+          selected={selected}
+          missingBinary={missingBinary}
+          showSkipButtons={showSeekControls}
+          canFullscreen={canFullscreen}
+          isFullscreen={isFullscreen}
+          theater={theater}
+          onToggleTheater={onToggleTheater}
+          onToggleFullscreen={toggleFullscreen}
+          onPlay={play}
+          run={run}
+        />
+      )}
 
       {/* Erros de ação (play/pause/seek/volume) ficam logo abaixo dos
           controles — nunca no rodapé fora da tela. */}

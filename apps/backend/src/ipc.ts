@@ -5,6 +5,7 @@ import type {
   CreatePlaylistSourceInput,
   MediaCategory,
   PlayMediaRequest,
+  PlayerViewState,
   PlayerViewportBounds,
   SeekMode,
   UpdatePlaylistSourceInput,
@@ -41,6 +42,12 @@ export interface IpcDependencies {
    * item 6). Tipo mínimo — `ElectronOverlayHost` satisfaz estruturalmente.
    */
   overlay?: { getWindow(): BrowserWindow | null };
+  /**
+   * Janela principal (PLAYER-OVERLAY-FE): destino dos comandos enviados pela
+   * Overlay (`PLAYER_OVERLAY_COMMAND`) e do broadcast do estado de view
+   * (`PLAYER_VIEW_STATE`). Getter lazy — a janela é criada após o registro.
+   */
+  getMainWindow?: () => BrowserWindow | null;
 }
 
 // ---------------------------------------------------------------- validação
@@ -175,6 +182,45 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     return player.setViewport(assertViewportBounds(bounds));
   });
   ipcMain.handle(IPC_CHANNELS.PLAYER_GET_STATE, () => player.getState());
+
+  // Overlay HUD (PLAYER-OVERLAY-FE): comando da janela Overlay para a
+  // principal + publicação/consulta do estado de view (teatro/tela cheia).
+  // O estado é guardado no Main para a Overlay ler ao montar (a janela é
+  // criada lazy, depois da principal, e pode nascer a qualquer momento).
+  let lastViewState: PlayerViewState = { theater: false, fullscreen: false };
+  ipcMain.handle(IPC_CHANNELS.PLAYER_OVERLAY_COMMAND, (event, command: unknown) => {
+    if (
+      command !== 'toggle-theater' &&
+      command !== 'toggle-fullscreen' &&
+      command !== 'exit-fullscreen'
+    ) {
+      throw new Error('Comando de overlay inválido');
+    }
+    // Só a janela Overlay envia comandos; a principal apenas os recebe.
+    const overlayWin = deps.overlay?.getWindow() ?? null;
+    if (overlayWin !== null && event.sender !== overlayWin.webContents) return;
+    const mainWindow = deps.getMainWindow?.() ?? null;
+    if (mainWindow !== null && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC_CHANNELS.PLAYER_OVERLAY_COMMAND, command);
+    }
+  });
+  ipcMain.handle(IPC_CHANNELS.PLAYER_VIEW_STATE, (_event, state: unknown) => {
+    if (typeof state !== 'object' || state === null) throw new Error('Estado de view inválido');
+    const candidate = state as Partial<PlayerViewState>;
+    lastViewState = {
+      theater: candidate.theater === true,
+      fullscreen: candidate.fullscreen === true,
+    };
+    // Broadcast para todas as janelas com página (a Overlay recebe; a janela
+    // da viewport não tem página e é pulada — mesma regra do broadcast de
+    // PLAYER_STATE_CHANGED).
+    const viewportWin = deps.viewport?.getWindow() ?? null;
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (viewportWin !== null && win.id === viewportWin.id) continue;
+      win.webContents.send(IPC_CHANNELS.PLAYER_VIEW_STATE, lastViewState);
+    }
+  });
+  ipcMain.handle(IPC_CHANNELS.PLAYER_GET_VIEW_STATE, () => ({ ...lastViewState }));
 
   // Update (Marco 4): canais registrados apenas quando o serviço é injetado
   // (o wiring de main.ts é do card T-PKG). O estado é publicado para a janela

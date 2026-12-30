@@ -14,21 +14,26 @@ import {
   VolumeIcon,
 } from './icons.js';
 
-// Barra de controles unificada do player (FE-PLAYER-ICONS): mesmo conjunto de
-// controles no painel lateral, no Modo Teatro e no HUD de Tela Cheia.
+// Barra de controles unificada do player (FE-PLAYER-ICONS + PLAYER-OVERLAY-FE):
+// mesmo conjunto de controles no painel lateral e na janela Overlay sobre o
+// vídeo, com duas variantes visuais.
 //
 // Grupo esquerdo: play/pause unificado (ícone dinâmico), voltar/avançar 10 s
-// (apenas quando seekable), parar (■) e volume + mudo (slider compacto ao lado
-// do botão de ícone — nunca popover, que a janela nativa mpv --wid cobriria).
-// Grupo direito: botão de faixas (áudio/legendas) com popover escuro abrindo
-// para BAIXO (fora da .player-viewport). No HUD de tela cheia o menu não pode
-// abrir sobre a janela mpv nem fora da tela, então flui como linha própria da
-// barra: wrapper .tracks-menu-row (flex 0 0 100%) + menu .tracks-menu-flow
-// com teto de altura, rolagem interna e itens que não encolhem.
+// (apenas quando seekable), parar (■) e volume + mudo.
+// Grupo direito: relógio (somente overlay), botão de faixas (áudio/legendas),
+// teatro e tela cheia.
 //
-// O componente está presente em dois pontos do DOM a cada render (barra do painel
-// + barra do HUD em tela cheia), então todo data-testid recebe o prefixo
-// `idPrefix` ('' no painel, 'hud-' no HUD) para não colidir.
+// Variantes:
+// - 'panel' (padrão): barra do painel lateral/teatro. Slider de volume
+//   compacto ao lado do botão de mudo; menu de faixas como popover absoluto
+//   abrindo para BAIXO (dentro do painel, nunca cobre o vídeo).
+// - 'overlay': barra da janela Overlay sobre o vídeo. Slider de volume
+//   vertical em popover abrindo para CIMA sobre o vídeo; menu de faixas em
+//   popover escuro abrindo para CIMA; relógio posição/duração visível.
+//
+// O componente está presente em pontos diferentes do DOM conforme a view, então
+// todo data-testid recebe o prefixo `idPrefix` ('' no painel, prefixo próprio
+// na Overlay) para não colidir.
 
 export interface PlayerControlsBarProps {
   bridge: IptvBridgeApi;
@@ -47,16 +52,25 @@ export interface PlayerControlsBarProps {
   onPlay: () => void;
   /** Executa uma ação do bridge com erro visível junto dos controles. */
   run: (fn: () => Promise<void>) => Promise<void>;
-  /** Prefixo dos data-testids ('' painel, 'hud-' HUD). */
+  /** Prefixo dos data-testids ('' no painel). */
   idPrefix?: string;
-  /** HUD: o botão de tela cheia é "sair" e mantém o testid essencial. */
-  fullscreenTestId?: string;
-  /** HUD: sem botão de teatro (o catálogo já está recolhido). */
-  hideTheater?: boolean;
-  /** HUD: o menu de faixas flui como linha própria da barra (a faixa inferior
-   *  expande e a viewport encolhe) em vez de popover absoluto, que na borda
-   *  inferior do monitor abriria para fora da tela. */
-  hud?: boolean;
+  /** Variante visual: 'panel' (lateral/teatro) ou 'overlay' (sobre o vídeo). */
+  variant?: 'panel' | 'overlay';
+  /** Overlay: mostra o relógio posição/duração no grupo direito. */
+  showClock?: boolean;
+  /**
+   * Habilita o botão play/pause. No painel (padrão true) o botão só desabilita
+   * com loading/buffering/binário ausente; na Overlay a mídia pode estar
+   * encerrada/idle (sem requisição de play disponível) — o app passa false e
+   * o botão fica desabilitado até a mídia voltar.
+   */
+  playEnabled?: boolean;
+  /**
+   * Overlay: informa quando o mouse está sobre a barra, o foco está dentro ou
+   * um popover está aberto — o auto-hide do HUD permanece visível enquanto
+   * `active` for verdadeiro.
+   */
+  onInteractionChange?: (active: boolean) => void;
 }
 
 /** Nível do ícone de volume a partir de muted/volume (0..100). */
@@ -70,6 +84,17 @@ function volumeLevel(muted: boolean, volume: number): 'muted' | 'low' | 'medium'
 function trackLabel(track: MediaTrack): string {
   const title = track.title?.trim() || 'Faixa';
   return track.lang ? `${title} (${track.lang})` : title;
+}
+
+/** Formata segundos como m:ss ou h:mm:ss (relógio do overlay). */
+function formatClockSeconds(value: number): string {
+  const total = Math.max(0, Math.floor(value));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  return hours > 0
+    ? `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+    : `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
 export function PlayerControlsBar({
@@ -86,11 +111,13 @@ export function PlayerControlsBar({
   onPlay,
   run,
   idPrefix = '',
-  fullscreenTestId,
-  hideTheater = false,
-  hud = false,
+  variant = 'panel',
+  showClock = false,
+  playEnabled = true,
+  onInteractionChange,
 }: PlayerControlsBarProps) {
   const p = idPrefix;
+  const overlay = variant === 'overlay';
   const status = state?.status ?? 'idle';
   const volume = state?.volume ?? 80;
   const muted = state?.muted ?? false;
@@ -122,8 +149,6 @@ export function PlayerControlsBar({
     const onDown = (event: MouseEvent) => {
       const target = event.target as Node;
       if (tracksWrapRef.current?.contains(target)) return;
-      // No HUD o menu flui fora do wrap (linha própria da barra): clique
-      // dentro dele também é clique interno.
       if (tracksMenuRef.current?.contains(target)) return;
       setTracksOpen(false);
     };
@@ -147,8 +172,24 @@ export function PlayerControlsBar({
     if (!hasTracks && tracksOpen) setTracksOpen(false);
   }, [hasTracks, tracksOpen]);
 
+  // Hover no grupo de volume (overlay): o popover vertical abre por CSS
+  // (:hover/:focus-within), mas o auto-hide precisa saber que está ativo.
+  const [volumeHover, setVolumeHover] = useState(false);
+
+  // Interação ativa (mouse sobre a barra, foco dentro ou popover aberto)
+  // segura o HUD visível no auto-hide da Overlay.
+  const [barHovered, setBarHovered] = useState(false);
+  const [barFocused, setBarFocused] = useState(false);
+  useEffect(() => {
+    onInteractionChange?.(barHovered || barFocused || tracksOpen || volumeHover);
+  }, [barHovered, barFocused, tracksOpen, volumeHover, onInteractionChange]);
+
   const playDisabled =
-    !selected || missingBinary || status === 'loading' || status === 'buffering';
+    !playEnabled ||
+    (variant === 'panel' && !selected) ||
+    missingBinary ||
+    status === 'loading' ||
+    status === 'buffering';
   const playLabel = isPlaying
     ? 'Pausar (Espaço)'
     : isPaused
@@ -157,13 +198,20 @@ export function PlayerControlsBar({
   const stopDisabled = status === 'idle' || missingBinary;
   const volumeShown = volumeDrag ?? volume;
 
+  // Relógio do overlay: oculto sem mídia ativa ou em live sem duração.
+  const clockVisible =
+    overlay &&
+    showClock &&
+    status !== 'idle' &&
+    status !== 'missing_binary' &&
+    status !== 'error' &&
+    ((state?.seekable ?? false) || state?.durationSec != null);
+
   const selectTrack = (type: MediaTrackType, id: number | null) => {
     setTracksOpen(false);
     void run(() => bridge.player.selectTrack(type, id));
   };
 
-  // Conteúdo do menu de faixas: mesmo conjunto no painel (popover absoluto
-  // ancorado à direita do grupo) e no HUD (linha própria da barra).
   const menuContent = (
     <>
       {audioTracks.length > 0 && (
@@ -219,10 +267,31 @@ export function PlayerControlsBar({
     </>
   );
 
+  const volumeSlider = (
+    <input
+      type="range"
+      min={0}
+      max={100}
+      step={1}
+      value={volumeShown}
+      data-testid={`${p}volume-slider`}
+      aria-label="Volume"
+      title="Volume"
+      onChange={(e) => setVolumeDrag(Number(e.target.value))}
+      onPointerUp={commitVolume}
+      onKeyUp={commitVolume}
+      onBlur={commitVolume}
+    />
+  );
+
   return (
     <div
-      className={hud ? 'player-controls player-controls-hud' : 'player-controls'}
+      className={overlay ? 'player-controls player-controls-overlay' : 'player-controls'}
       data-testid={`${p}player-controls`}
+      onMouseEnter={() => setBarHovered(true)}
+      onMouseLeave={() => setBarHovered(false)}
+      onFocus={() => setBarFocused(true)}
+      onBlur={() => setBarFocused(false)}
     >
       <div className="controls-group controls-left">
         <button
@@ -275,36 +344,58 @@ export function PlayerControlsBar({
         >
           <StopIcon />
         </button>
-        <span className="volume-group">
-          <input
-            type="range"
-            min={0}
-            max={100}
-            step={1}
-            value={volumeShown}
-            data-testid={`${p}volume-slider`}
-            aria-label="Volume"
-            title="Volume"
-            onChange={(e) => setVolumeDrag(Number(e.target.value))}
-            onPointerUp={commitVolume}
-            onKeyUp={commitVolume}
-            onBlur={commitVolume}
-          />
-          <button
-            type="button"
-            className="icon-btn"
-            data-testid={`${p}mute-toggle`}
-            onClick={() => void run(() => bridge.player.setMuted(!muted))}
-            aria-pressed={muted}
-            aria-label={muted ? 'Ativar som (M)' : 'Mudo (M)'}
-            title={muted ? 'Ativar som (M)' : 'Mudo (M)'}
+        {overlay ? (
+          // Overlay: slider vertical em popover abrindo para CIMA sobre o
+          // vídeo (hover/foco no grupo revela; clique no botão alterna mudo).
+          <span
+            className="volume-group volume-group-overlay"
+            onMouseEnter={() => setVolumeHover(true)}
+            onMouseLeave={() => setVolumeHover(false)}
           >
-            <VolumeIcon level={volumeLevel(muted, volumeShown)} />
-          </button>
-        </span>
+            <span className="volume-popover-up" data-testid={`${p}volume-popover`}>
+              {volumeSlider}
+            </span>
+            <button
+              type="button"
+              className="icon-btn"
+              data-testid={`${p}mute-toggle`}
+              onClick={() => void run(() => bridge.player.setMuted(!muted))}
+              aria-pressed={muted}
+              aria-label={muted ? 'Ativar som (M)' : 'Mudo (M)'}
+              title={muted ? 'Ativar som (M)' : 'Mudo (M)'}
+            >
+              <VolumeIcon level={volumeLevel(muted, volumeShown)} />
+            </button>
+          </span>
+        ) : (
+          // Painel: slider compacto ao lado do botão de mudo (nunca popover —
+          // a janela nativa mpv --wid cobriria qualquer coisa sobre o vídeo).
+          <span className="volume-group">
+            {volumeSlider}
+            <button
+              type="button"
+              className="icon-btn"
+              data-testid={`${p}mute-toggle`}
+              onClick={() => void run(() => bridge.player.setMuted(!muted))}
+              aria-pressed={muted}
+              aria-label={muted ? 'Ativar som (M)' : 'Mudo (M)'}
+              title={muted ? 'Ativar som (M)' : 'Mudo (M)'}
+            >
+              <VolumeIcon level={volumeLevel(muted, volumeShown)} />
+            </button>
+          </span>
+        )}
       </div>
 
       <div className="controls-group controls-right">
+        {clockVisible && (
+          <span className="overlay-clock" data-testid={`${p}clock`}>
+            {formatClockSeconds(state?.positionSec ?? 0)}
+            {state?.durationSec != null
+              ? ` / ${formatClockSeconds(state.durationSec)}`
+              : ''}
+          </span>
+        )}
         {hasTracks && (
           <span className="tracks-wrap" ref={tracksWrapRef}>
             <button
@@ -319,30 +410,33 @@ export function PlayerControlsBar({
             >
               <SubtitlesIcon />
             </button>
-            {tracksOpen && !hud && (
-              <div className="tracks-menu" data-testid={`${p}tracks-menu`} role="menu">
+            {tracksOpen && (
+              <div
+                className={overlay ? 'tracks-menu tracks-menu-up' : 'tracks-menu'}
+                data-testid={`${p}tracks-menu`}
+                role="menu"
+                ref={tracksMenuRef}
+              >
                 {menuContent}
               </div>
             )}
           </span>
         )}
-        {!hideTheater && (
-          <button
-            type="button"
-            className="theater-btn icon-btn"
-            data-testid={`${p}theater-btn`}
-            onClick={onToggleTheater}
-            aria-pressed={theater}
-            aria-label={theater ? 'Reduzir modo teatro' : 'Ativar modo teatro'}
-            title="Modo teatro (T)"
-          >
-            {theater ? <TheaterCollapseIcon /> : <TheaterExpandIcon />}
-          </button>
-        )}
+        <button
+          type="button"
+          className="theater-btn icon-btn"
+          data-testid={`${p}theater-btn`}
+          onClick={onToggleTheater}
+          aria-pressed={theater}
+          aria-label={theater ? 'Reduzir modo teatro' : 'Ativar modo teatro'}
+          title="Modo teatro (T)"
+        >
+          {theater ? <TheaterCollapseIcon /> : <TheaterExpandIcon />}
+        </button>
         <button
           type="button"
           className="icon-btn"
-          data-testid={fullscreenTestId ?? `${p}fullscreen-btn`}
+          data-testid={`${p}fullscreen-btn`}
           onClick={onToggleFullscreen}
           // Sair da tela cheia é sempre possível (inclusive com mídia idle
           // após Parar); entrar exige mídia ativa — mesma regra do botão.
@@ -354,18 +448,6 @@ export function PlayerControlsBar({
           {isFullscreen ? <FullscreenExitIcon /> : <FullscreenIcon />}
         </button>
       </div>
-      {hud && tracksOpen && (
-        <div className="tracks-menu-row">
-          <div
-            className="tracks-menu tracks-menu-flow"
-            data-testid={`${p}tracks-menu`}
-            role="menu"
-            ref={tracksMenuRef}
-          >
-            {menuContent}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

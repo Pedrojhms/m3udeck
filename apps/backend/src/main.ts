@@ -189,6 +189,10 @@ function createServices(): IpcDependencies {
     // B1 (PLAYER-OVERLAY-BE): o handler de PLAYER_SET_VIEWPORT descarta
     // chamadas cujo sender seja a janela Overlay — o HUD nunca move o mpv.
     overlay: { getWindow: () => overlayHost?.getWindow() ?? null },
+    // PLAYER-OVERLAY-FE: destino dos comandos da Overlay (teatro/tela cheia)
+    // e do broadcast do estado de view. Getter lazy: mainWindow é criado
+    // depois de createServices.
+    getMainWindow: () => mainWindow,
   };
 }
 

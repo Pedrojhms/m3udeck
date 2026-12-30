@@ -24,6 +24,12 @@ function seekEnabled(state: PlayerState | null): boolean {
 export interface PlayerShortcutActions {
   onToggleTheater: () => void;
   onToggleFullscreen: () => void;
+  /**
+   * Opcional: sair da tela cheia a partir de outra janela (a Overlay nunca
+   * está em tela cheia ela mesma). Quando presente, Esc sempre o dispara;
+   * sem ele, Esc só age com o stage da janela principal em tela cheia.
+   */
+  onExitFullscreen?: () => void;
 }
 
 /**
@@ -84,6 +90,22 @@ export function usePlayerShortcuts(
       // exige mídia ativa, mesma regra do botão de tela cheia do painel.
       if (key === 'f' || key === 'F') {
         if (!mediaActive(state) && document.fullscreenElement == null) return;
+        event.preventDefault();
+        actions.onToggleFullscreen();
+        return;
+      }
+
+      // Esc: sair da tela cheia. Na janela Overlay (que nunca está em tela
+      // cheia ela mesma) o app injeta onExitFullscreen — Esc sempre envia o
+      // comando à janela principal. Na janela principal vale a guarda
+      // tradicional: só age com o stage em tela cheia.
+      if (key === 'Escape') {
+        if (actions.onExitFullscreen != null) {
+          event.preventDefault();
+          actions.onExitFullscreen();
+          return;
+        }
+        if (document.fullscreenElement == null) return;
         event.preventDefault();
         actions.onToggleFullscreen();
         return;

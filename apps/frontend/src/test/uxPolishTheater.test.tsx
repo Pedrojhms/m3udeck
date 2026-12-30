@@ -181,19 +181,25 @@ describe('atalhos de teclado globais', () => {
     });
   });
 
-  it('F alterna tela cheia com mídia ativa', async () => {
+  it('F alterna tela cheia com mídia ativa (e a barra do painel some)', async () => {
     const { user, row } = await setup();
     await playFirst(user, row);
     blurActive();
 
     await user.keyboard('f');
     await waitFor(() => {
-      expect(screen.getByTestId('fullscreen-btn')).toHaveAttribute('aria-pressed', 'true');
+      expect(document.fullscreenElement).toBe(screen.getByTestId('player-stage'));
     });
+    // Em tela cheia a barra do painel fica oculta (a Overlay cobre o vídeo).
+    expect(screen.queryByTestId('player-controls')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('player-status-row')).not.toBeInTheDocument();
 
     await user.keyboard('f');
     await waitFor(() => {
-      expect(screen.getByTestId('fullscreen-btn')).toHaveAttribute('aria-pressed', 'false');
+      expect(document.fullscreenElement).toBeNull();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('player-controls')).toBeInTheDocument();
     });
   });
 
@@ -242,7 +248,10 @@ describe('atalhos de teclado globais', () => {
     await user.keyboard('t');
     expectHiddenCatalog();
     expect(document.querySelector('.app-shell')).toHaveClass('theater');
-    expect(screen.getByTestId('theater-btn')).toHaveAttribute('aria-pressed', 'true');
+    // No Teatro a barra do painel fica oculta (a Overlay cobre o vídeo) — o
+    // botão Expandir/Reduzir some do DOM; sair é pelo atalho T ou pela
+    // barra da Overlay.
+    expect(screen.queryByTestId('theater-btn')).not.toBeInTheDocument();
 
     await user.keyboard('t');
     expect(screen.getAllByTestId('catalog-row')[0]).toBeVisible();
@@ -411,10 +420,12 @@ describe('Modo Teatro e bounds do mpv', () => {
     expect(sidebar).not.toBeVisible();
     expect(screen.getByTestId('resize-handle')).not.toBeVisible();
     expect(document.querySelector('.app-shell')).toHaveClass('theater');
-    expect(screen.getByTestId('theater-btn')).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByTestId('theater-btn')).toHaveAttribute('aria-label', 'Reduzir modo teatro');
+    // No Teatro a barra do painel fica oculta — o botão some do DOM; sair é
+    // pelo atalho T (ou pela barra da Overlay, que não existe neste DOM).
+    expect(screen.queryByTestId('theater-btn')).not.toBeInTheDocument();
 
-    await user.click(screen.getByTestId('theater-btn'));
+    blurActive();
+    await user.keyboard('t');
     expect(screen.getAllByTestId('catalog-row')[0]).toBeVisible();
     expect(screen.getByTestId('theater-btn')).toHaveAttribute('aria-label', 'Ativar modo teatro');
   });
@@ -426,7 +437,8 @@ describe('Modo Teatro e bounds do mpv', () => {
 
     await user.click(screen.getByTestId('theater-btn'));
     expect(search).not.toBeVisible();
-    await user.click(screen.getByTestId('theater-btn'));
+    blurActive();
+    await user.keyboard('t');
 
     // O estado do catálogo (busca digitada) sobreviveu ao Teatro.
     expect(search).toBeVisible();
@@ -540,14 +552,16 @@ describe('M5-D — Modo Teatro 100% altura e HUD compacto', () => {
     }
   });
 
-  it('HUD existe no DOM e contém controles, seek e volume', async () => {
+  it('No Teatro a barra do painel fica oculta — a Overlay cobre o vídeo', async () => {
     const { user } = await setup();
     await user.click(screen.getByTestId('theater-btn'));
-    const hud = screen.getByTestId('player-hud');
-    expect(hud).toHaveClass('player-hud');
-    expect(hud).toContainElement(screen.getByTestId('player-controls'));
-    expect(hud).toContainElement(screen.getByTestId('volume-slider'));
-    expect(hud).toContainElement(screen.getByTestId('player-status-row'));
+    // O wrapper .player-hud continua no DOM, mas sem conteúdo: controles,
+    // seek e status só existem fora do Teatro/Tela Cheia (a barra cheia é a
+    // da janela Overlay sobre o vídeo — sem duplicar barra embaixo).
+    expect(screen.getByTestId('player-hud')).toBeInTheDocument();
+    expect(screen.queryByTestId('player-controls')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('volume-slider')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('player-status-row')).not.toBeInTheDocument();
   });
 
   it('HUD do teatro compacto e centralizado: botões não esticam, volume limitado', () => {
@@ -558,13 +572,12 @@ describe('M5-D — Modo Teatro 100% altura e HUD compacto', () => {
     // Centralizado com largura limitada (não estica em ultrawide/QHD).
     expect(stylesCss).toMatch(/\.player-panel\.theater \.player-hud\s*\{[^}]*align-self:\s*center/s);
     expect(stylesCss).toMatch(/\.player-panel\.theater \.player-hud\s*\{[^}]*width:\s*min\(960px, 100%\)/s);
-    expect(ruleBody('.player-panel.theater .player-controls:not(.player-controls-hud)')).toMatch(/justify-content:\s*center/);
+    // Centralização do teatro vale para a barra do painel (no Teatro ela está
+    // oculta — a regra vale para a reexibição futura e não vaza para outras
+    // barras: não existe mais .player-controls-hud no DOM).
+    expect(ruleBody('.player-panel.theater .player-controls')).toMatch(/justify-content:\s*center/);
     // Grupo direito volta ao fluxo normal no Teatro (sem margin-left auto).
-    expect(ruleBody('.player-panel.theater .player-controls:not(.player-controls-hud) .controls-right')).toMatch(/margin-left:\s*0/);
-    // A centralização do teatro não pode vazar para a barra do HUD: sem o
-    // :not(.player-controls-hud) o grupo direito saltaria para o centro e o
-    // menu de faixas (linha própria à direita) ficaria longe do botão.
-    expect(stylesCss).not.toMatch(/\.player-panel\.theater \.player-controls\s*\{/);
+    expect(ruleBody('.player-panel.theater .player-controls .controls-right')).toMatch(/margin-left:\s*0/);
     // Volume compacto ao lado do mudo (slider limitado, sem popover).
     expect(stylesCss).toMatch(/\.volume-group input\[type='range'\]\s*\{[^}]*width:\s*96px/s);
   });

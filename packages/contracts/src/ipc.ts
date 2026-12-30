@@ -64,7 +64,21 @@ export const IPC_CHANNELS = {
   PLAYLIST_SYNC_PROGRESS: 'iptv:playlist:sync-progress',
   UPDATE_STATE_CHANGED: 'iptv:update:state-changed',
   GATEWAY_STATE_CHANGED: 'iptv:gateway:state-changed',
+  // Overlay HUD (PLAYER-OVERLAY-FE): comando da janela Overlay para a
+  // principal, publicação do estado de view e consulta inicial.
+  PLAYER_OVERLAY_COMMAND: 'iptv:player:overlay-command',
+  PLAYER_VIEW_STATE: 'iptv:player:view-state',
+  PLAYER_GET_VIEW_STATE: 'iptv:player:get-view-state',
 } as const;
+
+/** Comando que a janela Overlay envia à janela principal (PLAYER-OVERLAY-FE). */
+export type OverlayCommand = 'toggle-theater' | 'toggle-fullscreen' | 'exit-fullscreen';
+
+/** Estado de view do player publicado pela janela principal para a Overlay. */
+export interface PlayerViewState {
+  theater: boolean;
+  fullscreen: boolean;
+}
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
 
@@ -143,6 +157,30 @@ export interface IptvBridgeApi {
      * imediatamente.
      */
     onStateChanged(listener: (state: PlayerState) => void): () => void;
+    /**
+     * Envia um comando da janela Overlay para a janela principal
+     * (`PLAYER_OVERLAY_COMMAND`): teatro, tela cheia ou sair da tela cheia.
+     * Opcional — preloads antigos podem não expor; a Overlay degrada sem ele.
+     */
+    sendOverlayCommand?(command: OverlayCommand): Promise<void>;
+    /**
+     * Publica o estado de view (teatro/tela cheia) da janela principal para a
+     * Overlay (`PLAYER_VIEW_STATE`). Opcional — sem ele a Overlay assume o
+     * estado padrão (teatro/tela cheia falsos).
+     */
+    setViewState?(state: PlayerViewState): Promise<void>;
+    /** Lê o estado de view atual (a Overlay consulta ao montar). */
+    getViewState?(): Promise<PlayerViewState>;
+    /**
+     * Inscreve-se para mudanças do estado de view publicadas pela janela
+     * principal (`PLAYER_VIEW_STATE`); retorna a função de remoção.
+     */
+    onViewStateChange?(listener: (state: PlayerViewState) => void): () => void;
+    /**
+     * Inscreve-se para comandos de view enviados pela Overlay
+     * (`PLAYER_OVERLAY_COMMAND`); retorna a função de remoção.
+     */
+    onOverlayCommand?(listener: (command: OverlayCommand) => void): () => void;
   };
   update: {
     /** Checa novas versões na GitHub Release. */

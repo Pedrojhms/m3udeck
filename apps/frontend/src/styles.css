@@ -863,41 +863,6 @@ button:focus-visible {
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
 }
 
-/* HUD de tela cheia: a faixa inferior dockada encosta na borda do monitor —
-   abrir para BAIXO jogaria o popover para fora da tela. Aqui o menu flui
-   como linha PRÓPRIA da barra unificada: o wrapper .tracks-menu-row ocupa a
-   linha inteira (flex 0 0 100%) e alinha o menu à direita (justify-content
-   flex-end); a faixa expande para cima, a viewport encolhe (flex 1 1 auto +
-   min-height 0) e o ResizeObserver reajusta a janela do mpv. Nunca abre para
-   cima sobre a .player-viewport (a janela owned cobriria o popover). */
-.tracks-menu-row {
-  flex: 0 0 100%;
-  display: flex;
-  justify-content: flex-end;
-}
-
-.tracks-menu.tracks-menu-flow {
-  position: static;
-  /* Mesmo piso do popover do painel (230px): com rótulos curtos ("Desligadas")
-     o menu do HUD ficaria mais estreito que o do painel. */
-  min-width: min(230px, 100%);
-  /* Listas longas (VOD MKV com 16+ legendas): sem teto o menu cresceria sem
-     limite, a viewport (flex 1 1 auto + min-height 0) colapsaria a 0×0 e o
-     excedente ficaria inalcançável (.player-stage:fullscreen não rola). */
-  max-height: min(40vh, 360px);
-  overflow-y: auto;
-  z-index: auto;
-}
-
-/* Em flex-column o excedente é resolvido primeiro por flex-shrink dos filhos;
-   como os botões têm overflow: hidden, seu min-height: auto resolve para 0 e
-   eles encolhem até só padding+borda (texto cortado) em vez de a lista rolar.
-   flex-shrink: 0 mantém a altura natural dos itens — o teto acima corta e a
-   rolagem interna entrega o excedente. */
-.tracks-menu.tracks-menu-flow > * {
-  flex-shrink: 0;
-}
-
 .tracks-menu-heading {
   margin: 4px 4px 2px;
   font-size: 11px;
@@ -945,10 +910,8 @@ button:focus-visible {
   border-radius: 10px;
 }
 
-/* Player stage: container dedicado da viewport + HUD de tela cheia. O mpv é
-   uma janela owned sempre acima do renderer (restrição Win32), então o HUD é
-   dockado em faixas acima/abaixo do vídeo — quando oculto, as faixas saem do
-   fluxo e o vídeo ocupa 100% do stage. */
+/* Player stage: container da viewport. O HUD sobre o vídeo é a janela
+   Overlay (PLAYER-OVERLAY-FE) — o painel não docka mais faixas no stage. */
 .player-stage {
   position: relative;
   display: flex;
@@ -974,46 +937,6 @@ button:focus-visible {
   min-height: 0;
   border: none;
   border-radius: 0;
-}
-
-/* Faixas do HUD de tela cheia (dockadas, nunca overlay sobre o vídeo). */
-.player-stage-hud {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 8px 12px;
-  background: rgba(10, 12, 16, 0.82);
-  color: var(--text);
-}
-
-.player-stage-hud-top {
-  justify-content: space-between;
-}
-
-.player-stage-hud-bottom {
-  justify-content: center;
-}
-
-.hud-title {
-  font-weight: 600;
-  max-width: 40%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hud-status-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-/* A barra unificada ocupa a largura da faixa inferior do HUD (o seek fica
-   acima); o botão de sair é o ícone de tela cheia da barra (hud-exit-btn). */
-.player-stage-hud-bottom .player-controls {
-  flex: 1 1 auto;
-  min-width: 0;
 }
 
 /* Placeholder amigável dentro da caixa do player quando nada está tocando
@@ -1419,12 +1342,11 @@ button:focus-visible {
   width: min(960px, 100%);
 }
 
-/* Centralização do teatro vale só para a barra do painel: a barra do HUD
-   (.player-controls-hud) mantém os grupos nas bordas — com justify-content
-   center o grupo direito saltaria para o centro e o menu de faixas (linha
-   própria alinhada à direita) ficaria longe do botão de faixas. */
-.player-panel.theater .player-controls:not(.player-controls-hud) { justify-content: center; }
-.player-panel.theater .player-controls:not(.player-controls-hud) .controls-right { margin-left: 0; }
+/* Centralização do teatro: a barra do painel fica centralizada (no teatro a
+   barra do painel está oculta — a Overlay cobre o vídeo com a própria barra —,
+   mas a regra vale para o estado futuro de reexibição). */
+.player-panel.theater .player-controls { justify-content: center; }
+.player-panel.theater .player-controls .controls-right { margin-left: 0; }
 .player-panel.theater .player-seek { width: 100%; }
 .player-panel.theater .player-status-row { justify-content: center; }
 .player-panel.theater .player-now {
@@ -1502,4 +1424,184 @@ button:focus-visible {
 .catalog-list-wrap.catalog-list-loading {
   opacity: 0.45;
   pointer-events: none;
+}
+
+/* === PLAYER-OVERLAY-FE — Janela Overlay HUD sobre o vídeo ===
+   View `?view=overlay`: fundo transparente, gradiente escuro suave no topo
+   (título + selo de estado + sair) e na base (seek + barra de ícones).
+   Auto-hide: fade-out opacity 0 + cursor oculto após ~2,8 s sem movimento;
+   fade-in ao mover; permanece visível com mouse sobre controles, popover
+   aberto ou mídia pausada. */
+
+.overlay-root {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  cursor: default;
+  user-select: none;
+}
+
+/* HUD oculto: cursor some junto com o fade das faixas. */
+.overlay-root.overlay-hud-hidden {
+  cursor: none;
+}
+
+/* Faixas topo/base: gradiente escuro suave; transição de opacidade para o
+   auto-hide suave (fade-in ao mover, fade-out após ~2,8 s parado). */
+.overlay-top,
+.overlay-bottom {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  transition: opacity 250ms ease;
+}
+
+.overlay-top {
+  justify-content: space-between;
+  background: linear-gradient(to bottom, rgba(8, 10, 14, 0.72), rgba(8, 10, 14, 0));
+}
+
+.overlay-bottom {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  background: linear-gradient(to top, rgba(8, 10, 14, 0.78), rgba(8, 10, 14, 0));
+}
+
+/* HUD oculto: faixas com fade-out e sem interceptar cliques. */
+.overlay-root.overlay-hud-hidden .overlay-top,
+.overlay-root.overlay-hud-hidden .overlay-bottom {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.overlay-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.overlay-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 50vw;
+}
+
+/* Selo de estado ("Ao vivo", "Pausado", "Bufferizando… NN%"). */
+.overlay-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.overlay-exit-btn {
+  flex-shrink: 0;
+}
+
+/* Seek da overlay: faixa de buffer + slider de largura total. */
+.overlay-seek-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.overlay-seek-track {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.overlay-seek-slider {
+  width: 100%;
+}
+
+/* Barra de ícones da overlay: grupos nas bordas, largura total. */
+.player-controls-overlay {
+  justify-content: space-between;
+  width: 100%;
+}
+
+/* Volume na overlay: slider vertical em popover abrindo para CIMA sobre o
+   vídeo (hover/foco no grupo revela; clique no botão alterna mudo). */
+.volume-group-overlay {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.volume-popover-up {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 8px;
+  border-radius: 10px;
+  background: rgba(13, 17, 23, 0.97);
+  border: 1px solid var(--border);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+  z-index: 10;
+}
+
+.volume-group-overlay:hover .volume-popover-up,
+.volume-group-overlay:focus-within .volume-popover-up {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+/* Slider vertical: writing-mode vertical + direction rtl inverte o preenchimento
+   (cresce de baixo para cima). */
+.volume-popover-up .icon-btn,
+.volume-popover-up input[type='range'] {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 28px;
+  height: 120px;
+}
+
+/* Menu de faixas na overlay: popover escuro abrindo para CIMA sobre o vídeo. */
+.tracks-menu-up {
+  bottom: calc(100% + 8px);
+  top: auto;
+  max-height: min(40vh, 360px);
+  overflow-y: auto;
+}
+
+/* Relógio posição/duração no grupo direito da overlay. */
+.overlay-clock {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+/* Erro de ação na overlay: junto da barra, sem sair da tela. */
+.overlay-action-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--danger, #f85149);
 }

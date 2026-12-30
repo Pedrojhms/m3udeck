@@ -7,8 +7,10 @@ import type {
   GroupSummary,
   MediaCategory,
   MediaItem,
+  OverlayCommand,
   PlayMediaRequest,
   PlayerState,
+  PlayerViewState,
   PlayerViewportBounds,
   PlaylistSource,
   SeekMode,
@@ -182,6 +184,11 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApiWithPr
 
   let nextSourceNumber = 1;
   const listeners = new Set<(state: PlayerState) => void>();
+  // PLAYER-OVERLAY-FE: estado de view + listeners de comando/estado (mock da
+  // janela Overlay).
+  let mockViewState: PlayerViewState = { theater: false, fullscreen: false };
+  const viewStateListeners = new Set<(state: PlayerViewState) => void>();
+  const overlayCommandListeners = new Set<(command: OverlayCommand) => void>();
   const progressListeners = new Set<(progress: PlaylistSyncProgress) => void>();
 
   function emitProgress(progress: PlaylistSyncProgress): void {
@@ -548,6 +555,28 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApiWithPr
       onStateChanged(listener: (state: PlayerState) => void): () => void {
         listeners.add(listener);
         return () => listeners.delete(listener);
+      },
+
+      // PLAYER-OVERLAY-FE: canal de comando entre janelas + estado de view.
+      // O mock guarda o estado de view localmente e emite aos inscritos de
+      // onViewStateChange/onOverlayCommand (a janela Overlay nos testes).
+      async sendOverlayCommand(command: OverlayCommand): Promise<void> {
+        for (const listener of overlayCommandListeners) listener(command);
+      },
+      async setViewState(state: PlayerViewState): Promise<void> {
+        mockViewState = { theater: state.theater, fullscreen: state.fullscreen };
+        for (const listener of viewStateListeners) listener({ ...mockViewState });
+      },
+      async getViewState(): Promise<PlayerViewState> {
+        return { ...mockViewState };
+      },
+      onViewStateChange(listener: (state: PlayerViewState) => void): () => void {
+        viewStateListeners.add(listener);
+        return () => viewStateListeners.delete(listener);
+      },
+      onOverlayCommand(listener: (command: OverlayCommand) => void): () => void {
+        overlayCommandListeners.add(listener);
+        return () => overlayCommandListeners.delete(listener);
       },
     },
     update: {

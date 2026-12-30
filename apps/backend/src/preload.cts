@@ -1,7 +1,7 @@
 // Preload (sandboxed): compilado para CommonJS (.cjs) pelo tsconfig NodeNext.
 // Constants espelham `@m3udeck/contracts` (src/ipc.ts); a equivalência é verificada
 // pelo teste `ipc-constants.test.ts` para evitar divergência Main↔Preload.
-import type { GatewayStatus, IptvBridgeApi, PlayerState, PlaylistSyncProgress, UpdateStateChangedEvent } from '@m3udeck/contracts';
+import type { GatewayStatus, IptvBridgeApi, OverlayCommand, PlayerState, PlayerViewState, PlaylistSyncProgress, UpdateStateChangedEvent } from '@m3udeck/contracts';
 import { contextBridge, ipcRenderer } from 'electron';
 
 const IPTV_API_GLOBAL_KEY = 'iptvApi';
@@ -41,6 +41,9 @@ const IPC_CHANNELS = {
   GATEWAY_SET_PORT: 'iptv:gateway:set-port',
   GATEWAY_ROTATE_TOKEN: 'iptv:gateway:rotate-token',
   GATEWAY_STATE_CHANGED: 'iptv:gateway:state-changed',
+  PLAYER_OVERLAY_COMMAND: 'iptv:player:overlay-command',
+  PLAYER_VIEW_STATE: 'iptv:player:view-state',
+  PLAYER_GET_VIEW_STATE: 'iptv:player:get-view-state',
 } as const;
 
 const api: IptvBridgeApi = {
@@ -95,6 +98,28 @@ const api: IptvBridgeApi = {
       ipcRenderer.on(IPC_CHANNELS.PLAYER_STATE_CHANGED, wrapped);
       return () => {
         ipcRenderer.removeListener(IPC_CHANNELS.PLAYER_STATE_CHANGED, wrapped);
+      };
+    },
+    sendOverlayCommand: (command) =>
+      ipcRenderer.invoke(IPC_CHANNELS.PLAYER_OVERLAY_COMMAND, command),
+    setViewState: (state) => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_VIEW_STATE, state),
+    getViewState: () => ipcRenderer.invoke(IPC_CHANNELS.PLAYER_GET_VIEW_STATE),
+    onViewStateChange: (listener) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, state: PlayerViewState): void => {
+        listener(state);
+      };
+      ipcRenderer.on(IPC_CHANNELS.PLAYER_VIEW_STATE, wrapped);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.PLAYER_VIEW_STATE, wrapped);
+      };
+    },
+    onOverlayCommand: (listener) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, command: OverlayCommand): void => {
+        listener(command);
+      };
+      ipcRenderer.on(IPC_CHANNELS.PLAYER_OVERLAY_COMMAND, wrapped);
+      return () => {
+        ipcRenderer.removeListener(IPC_CHANNELS.PLAYER_OVERLAY_COMMAND, wrapped);
       };
     },
   },

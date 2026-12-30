@@ -61,6 +61,28 @@ export function App() {
   );
   usePlayerShortcuts(bridge, playerState, shortcutActions);
 
+  // PLAYER-OVERLAY-FE: estado de view (teatro/tela cheia) publicado à janela
+  // Overlay via PLAYER_VIEW_STATE; a Overlay consulta o estado ao montar e
+  // assina as mudanças. Preloads sem o método opcional degradam sem erro.
+  const [fullscreen, setFullscreen] = useState(false);
+  const onFullscreenChange = useCallback((value: boolean) => setFullscreen(value), []);
+  useEffect(() => {
+    void bridge.player.setViewState?.({ theater, fullscreen });
+  }, [bridge, theater, fullscreen]);
+
+  // Comandos enviados pela janela Overlay (PLAYER_OVERLAY_COMMAND): teatro,
+  // tela cheia e sair da tela cheia.
+  useEffect(() => {
+    const unsubscribe = bridge.player.onOverlayCommand?.((command) => {
+      if (command === 'toggle-theater') toggleTheater();
+      else if (command === 'toggle-fullscreen') toggleFullscreen();
+      else if (command === 'exit-fullscreen' && document.fullscreenElement != null) {
+        void document.exitFullscreen?.();
+      }
+    });
+    return unsubscribe;
+  }, [bridge, toggleTheater, toggleFullscreen]);
+
   // Reprodução em 1 ação: seleciona e sinaliza o PlayerPanel para dar play
   // imediatamente (duplo clique na linha, Enter no item selecionado, botão ▶).
   const handlePlay = useCallback((item: MediaItem) => {
@@ -170,6 +192,7 @@ export function App() {
           onToggleTheater={toggleTheater}
           playSignal={playSignal}
           fullscreenToggleRef={fullscreenToggleRef}
+          onFullscreenChange={onFullscreenChange}
         />
       </div>
     </div>
