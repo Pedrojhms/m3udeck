@@ -50,6 +50,10 @@ export interface PlayerControlsBarProps {
   fullscreenTestId?: string;
   /** HUD: sem botão de teatro (o catálogo já está recolhido). */
   hideTheater?: boolean;
+  /** HUD: o menu de faixas flui como linha própria da barra (a faixa inferior
+   *  expande e a viewport encolhe) em vez de popover absoluto, que na borda
+   *  inferior do monitor abriria para fora da tela. */
+  hud?: boolean;
 }
 
 /** Nível do ícone de volume a partir de muted/volume (0..100). */
@@ -81,6 +85,7 @@ export function PlayerControlsBar({
   idPrefix = '',
   fullscreenTestId,
   hideTheater = false,
+  hud = false,
 }: PlayerControlsBarProps) {
   const p = idPrefix;
   const status = state?.status ?? 'idle';
@@ -96,20 +101,28 @@ export function PlayerControlsBar({
   const commitVolume = () => {
     if (volumeDrag == null) return;
     const value = volumeDrag;
-    setVolumeDrag(null);
-    void run(() => bridge.player.setVolume(value));
+    // O valor local só é liberado depois do commit confirmar (mesmo padrão do
+    // commitSeek do painel): soltar antes faria o slider piscar de volta para
+    // o valor antigo até o novo snapshot chegar.
+    void run(() => bridge.player.setVolume(value)).then(() => setVolumeDrag(null));
   };
 
   // Menu de faixas: fecha no Escape e no clique fora.
   const [tracksOpen, setTracksOpen] = useState(false);
   const tracksWrapRef = useRef<HTMLSpanElement>(null);
+  const tracksMenuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!tracksOpen) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setTracksOpen(false);
     };
     const onDown = (event: MouseEvent) => {
-      if (!tracksWrapRef.current?.contains(event.target as Node)) setTracksOpen(false);
+      const target = event.target as Node;
+      if (tracksWrapRef.current?.contains(target)) return;
+      // No HUD o menu flui fora do wrap (linha própria da barra): clique
+      // dentro dele também é clique interno.
+      if (tracksMenuRef.current?.contains(target)) return;
+      setTracksOpen(false);
     };
     document.addEventListener('keydown', onKey);
     document.addEventListener('mousedown', onDown);
@@ -125,6 +138,12 @@ export function PlayerControlsBar({
   const selectedAudioId = audioTracks.find((t) => t.selected)?.id ?? null;
   const selectedSubId = subTracks.find((t) => t.selected)?.id ?? null;
 
+  // Se as faixas somem (ex.: Parar), o menu fecha junto — sem isso ele
+  // reabriria sozinho na próxima mídia.
+  useEffect(() => {
+    if (!hasTracks && tracksOpen) setTracksOpen(false);
+  }, [hasTracks, tracksOpen]);
+
   const playDisabled =
     !selected || missingBinary || status === 'loading' || status === 'buffering';
   const playLabel = isPlaying
@@ -139,6 +158,63 @@ export function PlayerControlsBar({
     setTracksOpen(false);
     void run(() => bridge.player.selectTrack(type, id));
   };
+
+  // Conteúdo do menu de faixas: mesmo conjunto no painel (popover absoluto
+  // ancorado à direita do grupo) e no HUD (linha própria da barra).
+  const menuContent = (
+    <>
+      {audioTracks.length > 0 && (
+        <>
+          <p className="tracks-menu-heading">Áudio</p>
+          {selectedAudioId == null && (
+            <button
+              type="button"
+              role="menuitem"
+              aria-pressed
+              data-testid={`${p}audio-track-option-none`}
+              onClick={() => selectTrack('audio', null)}
+            >
+              Sem faixa
+            </button>
+          )}
+          {audioTracks.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="menuitem"
+              aria-pressed={t.selected}
+              data-testid={`${p}audio-track-option-${t.id}`}
+              onClick={() => selectTrack('audio', t.id)}
+            >
+              {trackLabel(t)}
+            </button>
+          ))}
+        </>
+      )}
+      <p className="tracks-menu-heading">Legendas</p>
+      <button
+        type="button"
+        role="menuitem"
+        aria-pressed={selectedSubId == null}
+        data-testid={`${p}sub-track-option-none`}
+        onClick={() => selectTrack('sub', null)}
+      >
+        Desligadas
+      </button>
+      {subTracks.map((t) => (
+        <button
+          key={t.id}
+          type="button"
+          role="menuitem"
+          aria-pressed={t.selected}
+          data-testid={`${p}sub-track-option-${t.id}`}
+          onClick={() => selectTrack('sub', t.id)}
+        >
+          {trackLabel(t)}
+        </button>
+      ))}
+    </>
+  );
 
   return (
     <div className="player-controls" data-testid={`${p}player-controls`}>
@@ -217,7 +293,7 @@ export function PlayerControlsBar({
             aria-label={muted ? 'Ativar som (M)' : 'Mudo (M)'}
             title={muted ? 'Ativar som (M)' : 'Mudo (M)'}
           >
-            <VolumeIcon level={volumeLevel(muted, volume)} />
+            <VolumeIcon level={volumeLevel(muted, volumeShown)} />
           </button>
         </span>
       </div>
@@ -237,58 +313,9 @@ export function PlayerControlsBar({
             >
               <SubtitlesIcon />
             </button>
-            {tracksOpen && (
+            {tracksOpen && !hud && (
               <div className="tracks-menu" data-testid={`${p}tracks-menu`} role="menu">
-                {audioTracks.length > 0 && (
-                  <>
-                    <p className="tracks-menu-heading">Áudio</p>
-                    {selectedAudioId == null && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        aria-pressed
-                        data-testid={`${p}audio-track-option-none`}
-                        onClick={() => selectTrack('audio', null)}
-                      >
-                        Sem faixa
-                      </button>
-                    )}
-                    {audioTracks.map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        role="menuitem"
-                        aria-pressed={t.selected}
-                        data-testid={`${p}audio-track-option-${t.id}`}
-                        onClick={() => selectTrack('audio', t.id)}
-                      >
-                        {trackLabel(t)}
-                      </button>
-                    ))}
-                  </>
-                )}
-                <p className="tracks-menu-heading">Legendas</p>
-                <button
-                  type="button"
-                  role="menuitem"
-                  aria-pressed={selectedSubId == null}
-                  data-testid={`${p}sub-track-option-none`}
-                  onClick={() => selectTrack('sub', null)}
-                >
-                  Desligadas
-                </button>
-                {subTracks.map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    role="menuitem"
-                    aria-pressed={t.selected}
-                    data-testid={`${p}sub-track-option-${t.id}`}
-                    onClick={() => selectTrack('sub', t.id)}
-                  >
-                    {trackLabel(t)}
-                  </button>
-                ))}
+                {menuContent}
               </div>
             )}
           </span>
@@ -311,14 +338,26 @@ export function PlayerControlsBar({
           className="icon-btn"
           data-testid={fullscreenTestId ?? `${p}fullscreen-btn`}
           onClick={onToggleFullscreen}
-          disabled={!canFullscreen}
+          // Sair da tela cheia é sempre possível (inclusive com mídia idle
+          // após Parar); entrar exige mídia ativa — mesma regra do botão.
+          disabled={!canFullscreen && !isFullscreen}
           aria-pressed={isFullscreen}
           aria-label={isFullscreen ? 'Sair da tela cheia' : 'Ativar tela cheia'}
-          title="Tela cheia (F)"
+          title={isFullscreen ? 'Sair da tela cheia (F)' : 'Tela cheia (F)'}
         >
           {isFullscreen ? <FullscreenExitIcon /> : <FullscreenIcon />}
         </button>
       </div>
+      {hud && tracksOpen && (
+        <div
+          className="tracks-menu tracks-menu-flow"
+          data-testid={`${p}tracks-menu`}
+          role="menu"
+          ref={tracksMenuRef}
+        >
+          {menuContent}
+        </div>
+      )}
     </div>
   );
 }

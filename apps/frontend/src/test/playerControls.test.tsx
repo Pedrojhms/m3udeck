@@ -212,6 +212,70 @@ describe('PlayerPanel barra de controles unificada (FE-PLAYER-ICONS)', () => {
     await waitFor(() => expect(calls.setMuted).toHaveBeenCalledWith(true));
   });
 
+  it('Ícone de volume dinâmico: data-icon volume-muted/low/medium/high', () => {
+    const { bridge } = makeBridge();
+    const icon = () =>
+      screen.getByTestId('mute-toggle').querySelector('svg') as SVGElement;
+    const renderWith = (state: PlayerState) =>
+      render(
+        <PlayerPanel
+          bridge={bridge}
+          selected={MOVIE}
+          state={state}
+          diagnostics={DIAGNOSTICS}
+          onDiagnostics={vi.fn()}
+          theater={false}
+          onToggleTheater={vi.fn()}
+          playSignal={null}
+          fullscreenToggleRef={{ current: null }}
+        />,
+      );
+    const { rerender } = renderWith(makeState({ volume: 80 }));
+    expect(icon()).toHaveAttribute('data-icon', 'volume-high');
+    rerender(
+      <PlayerPanel
+        bridge={bridge}
+        selected={MOVIE}
+        state={makeState({ volume: 50 })}
+        diagnostics={DIAGNOSTICS}
+        onDiagnostics={vi.fn()}
+        theater={false}
+        onToggleTheater={vi.fn()}
+        playSignal={null}
+        fullscreenToggleRef={{ current: null }}
+      />,
+    );
+    expect(icon()).toHaveAttribute('data-icon', 'volume-medium');
+    rerender(
+      <PlayerPanel
+        bridge={bridge}
+        selected={MOVIE}
+        state={makeState({ volume: 20 })}
+        diagnostics={DIAGNOSTICS}
+        onDiagnostics={vi.fn()}
+        theater={false}
+        onToggleTheater={vi.fn()}
+        playSignal={null}
+        fullscreenToggleRef={{ current: null }}
+      />,
+    );
+    expect(icon()).toHaveAttribute('data-icon', 'volume-low');
+    rerender(
+      <PlayerPanel
+        bridge={bridge}
+        selected={MOVIE}
+        state={makeState({ volume: 80, muted: true })}
+        diagnostics={DIAGNOSTICS}
+        onDiagnostics={vi.fn()}
+        theater={false}
+        onToggleTheater={vi.fn()}
+        playSignal={null}
+        fullscreenToggleRef={{ current: null }}
+      />,
+    );
+    expect(icon()).toHaveAttribute('data-icon', 'volume-muted');
+  });
+
   it('Menu de faixas: botão abre o popover e seleciona áudio/legenda', async () => {
     const { bridge, calls } = makeBridge();
     renderPanel(bridge, makeState());

@@ -840,7 +840,9 @@ button:focus-visible {
 }
 
 /* Menu de faixas (áudio/legendas): popover escuro abrindo para BAIXO, fora da
-   .player-viewport (a barra vive abaixo do viewport no painel/teatro/HUD). */
+   .player-viewport (a barra vive abaixo do viewport no painel/teatro/HUD).
+   Ancorado à DIREITA do grupo: com left:0 o menu de 230px estourava a direita
+   do painel de ~440px e o overflow-y:auto do painel forçava scroll horizontal. */
 .tracks-wrap {
   position: relative;
 }
@@ -848,7 +850,7 @@ button:focus-visible {
 .tracks-menu {
   position: absolute;
   top: calc(100% + 6px);
-  left: 0;
+  right: 0;
   z-index: 40;
   min-width: 230px;
   display: flex;
@@ -859,6 +861,20 @@ button:focus-visible {
   border-radius: 10px;
   background: rgba(13, 17, 23, 0.97);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+}
+
+/* HUD de tela cheia: a faixa inferior dockada encosta na borda do monitor —
+   abrir para BAIXO jogaria o popover para fora da tela. Aqui o menu flui
+   como linha própria da barra unificada (flex-basis 100%): a faixa expande
+   para cima, a viewport encolhe (flex 1 1 auto + min-height 0) e o
+   ResizeObserver reajusta a janela do mpv. Nunca abre para cima sobre a
+   .player-viewport (a janela owned cobriria o popover). */
+.tracks-menu.tracks-menu-flow {
+  position: static;
+  flex-basis: 100%;
+  min-width: 0;
+  margin-top: 6px;
+  z-index: auto;
 }
 
 .tracks-menu-heading {

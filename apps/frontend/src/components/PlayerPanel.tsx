@@ -263,10 +263,6 @@ export function PlayerPanel({
     void run(() => bridge.player.seek(value)).then(() => setSeekDrag(null));
   };
 
-  // Commit do volume agora vive na barra unificada (FE-PLAYER-ICONS): o
-  // slider compacto fica ao lado do botão de mudo e só chama setVolume no
-  // release do arraste.
-
   // Fullscreen: o contrato não expõe canal IPC dedicado, então a UI usa a
   // Fullscreen API do renderer sobre o player-stage (viewport + HUD dockado);
   // os bounds seguem sincronizados via setViewport e o motor reposiciona a
@@ -590,6 +586,7 @@ export function PlayerPanel({
               idPrefix="hud-"
               fullscreenTestId="hud-exit-btn"
               hideTheater
+              hud
             />
           </div>
         ) : null}
