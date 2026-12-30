@@ -94,6 +94,25 @@ describe('redactMessage', () => {
     expect(redactMessage('2C:\\dados\\x.m3u')).toBe('2[caminho]');
   });
 
+  it('literal conhecido consome a cauda do caminho (B1 rodada 3)', () => {
+    // A cauda é consumida inteira (espaços são delimitadores tolerados —
+    // over-redaction é o lado seguro do trade-off).
+    expect(redactMessage('Erro em C:\\base\\sub\\x.m3u ao abrir', ['C:\\base'])).toBe(
+      'Erro em [caminho]',
+    );
+    // Comparação sem diferenciar maiúsculas e separadores (N6).
+    expect(redactMessage('c:\\listas/x.m3u', ['C:\\Listas'])).toBe('[caminho]');
+  });
+
+  it('literal raiz/curto não quebra a remoção de credenciais (B2 rodada 3)', () => {
+    expect(redactMessage('x https://a:***@host/y', ['/'])).toBe('x https://host/y');
+    expect(redactMessage('x https://a:***@host/y', ['C:\\'])).toBe('x https://host/y');
+  });
+
+  it('query string não é engolida como userinfo (N4)', () => {
+    expect(redactMessage('http://h?x=a@b')).toBe('http://h?x=a@b');
+  });
+
   it('é idempotente', () => {
     const once = redactMessage('Erro em C:\\dados\\x.m3u com http://u:p@h/y');
     expect(redactMessage(once)).toBe(once);
