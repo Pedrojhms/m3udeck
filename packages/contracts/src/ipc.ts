@@ -1,3 +1,4 @@
+import type { GatewayStatus } from './gateway.js';
 import type {
   CatalogPage,
   CatalogQuery,
@@ -52,10 +53,17 @@ export const IPC_CHANNELS = {
   UPDATE_INSTALL: 'iptv:update:install',
   UPDATE_OPEN_RELEASE: 'iptv:update:open-release',
 
+  // Gateway/BFF local (ADR-004 §2 — opt-in "Compartilhar biblioteca na rede local")
+  GATEWAY_GET_STATUS: 'iptv:gateway:get-status',
+  GATEWAY_SET_ENABLED: 'iptv:gateway:set-enabled',
+  GATEWAY_SET_PORT: 'iptv:gateway:set-port',
+  GATEWAY_ROTATE_TOKEN: 'iptv:gateway:rotate-token',
+
   // Events (Main -> Renderer)
   PLAYER_STATE_CHANGED: 'iptv:player:state-changed',
   PLAYLIST_SYNC_PROGRESS: 'iptv:playlist:sync-progress',
   UPDATE_STATE_CHANGED: 'iptv:update:state-changed',
+  GATEWAY_STATE_CHANGED: 'iptv:gateway:state-changed',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
@@ -152,5 +160,24 @@ export interface IptvBridgeApi {
      * função de remoção da inscrição.
      */
     onStateChanged(listener: (event: UpdateStateChangedEvent) => void): () => void;
+  };
+  /**
+   * Gateway/BFF local (ADR-004 §2): opt-in "Compartilhar biblioteca na rede
+   * local". Desligado por padrão; o token é exibido mascarado nas
+   * Configurações e nunca vai para logs.
+   */
+  gateway: {
+    getStatus(): Promise<GatewayStatus>;
+    /** Liga/desliga o gateway; ao ligar gera o token se ainda não existe. */
+    setEnabled(enabled: boolean): Promise<GatewayStatus>;
+    /** Define a porta (1–65535); reinicia o servidor se estiver ligado. */
+    setPort(port: number): Promise<GatewayStatus>;
+    /** Gera um novo token Bearer (rotaciona o anterior); reinicia se ligado. */
+    rotateToken(): Promise<GatewayStatus>;
+    /**
+     * Inscreve-se para receber mudanças do estado do gateway; retorna a
+     * função de remoção da inscrição.
+     */
+    onStateChanged?(listener: (status: GatewayStatus) => void): () => void;
   };
 }
