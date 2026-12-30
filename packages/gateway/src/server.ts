@@ -8,13 +8,20 @@ import express, {
 } from 'express';
 import type {
   MediaCategory,
+  MediaItem,
   PlaylistSource,
   StreamHttpHeaders,
 } from '@m3udeck/contracts';
 import type { CatalogService, PlaylistService, Store } from '@m3udeck/core';
 import { GatewayError, sendError } from './errors.js';
 import { requireBearerToken } from './auth.js';
-import { GATEWAY_PROFILES, parseProfile, projectItem } from './profiles.js';
+import {
+  GATEWAY_PROFILES,
+  parseProfile,
+  projectItem,
+  type GatewayProfile,
+} from './profiles.js';
+import { isStreamableUrl } from './urls.js';
 import { jobView, SyncJobManager, type SyncJob } from './jobs.js';
 
 /** Dependências injetadas no gateway (mesmo core do Desktop, sem Electron). */
@@ -51,6 +58,17 @@ function ah(fn: AsyncHandler): RequestHandler {
 }
 
 const CATEGORIES: readonly string[] = ['live', 'movie', 'series'];
+
+/**
+ * Projeção BFF de um item de catálogo: URLs não-streamáveis (file://,
+ * caminhos absolutos Windows/UNC/POSIX — fontes kind 'file' com
+ * allowLocalPaths no core) são redigidas para string vazia; apenas
+ * http:/https: sobrevivem à fronteira da LAN (ADR-004 §2).
+ */
+function projectCatalogItem(item: MediaItem, profile: GatewayProfile): MediaItem {
+  const exposed = isStreamableUrl(item.streamUrl) ? item : { ...item, streamUrl: '' };
+  return projectItem(exposed, profile);
+}
 
 function parseCategory(value: string): MediaCategory {
   if ((CATEGORIES as readonly string[]).includes(value)) return value as MediaCategory;
@@ -215,7 +233,7 @@ export function createGateway(deps: GatewayDeps): GatewayServer {
         limit,
       });
       res.json({
-        items: page.items.map((item) => projectItem(item, profile)),
+        items: page.items.map((item) => projectCatalogItem(item, profile)),
         total: page.total,
         offset: page.offset,
         limit: page.limit,
@@ -251,7 +269,7 @@ export function createGateway(deps: GatewayDeps): GatewayServer {
         deps.catalog.toggleFavorite(item.id);
       }
       item.isFavorite = body.favorite;
-      res.json(projectItem(item, profile));
+      res.json(projectCatalogItem(item, profile));
     }),
   );
 
@@ -294,6 +312,12 @@ export function createGateway(deps: GatewayDeps): GatewayServer {
       }
       const item = deps.store.findItemById(req.params.id ?? '');
       if (!item) {
+        throw new GatewayError('not_found', `Item ${req.params.id ?? ''} não encontrado.`);
+      }
+      // Fronteira da LAN: só http:/https: são expostos (ADR-004 §2). file://,
+      // caminhos absolutos Windows/UNC/POSIX respondem 404 — o item existe,
+      // mas seu stream não é reproduzível por um cliente remoto.
+      if (!isStreamableUrl(item.streamUrl)) {
         throw new GatewayError('not_found', `Item ${req.params.id ?? ''} não encontrado.`);
       }
       const link: { id: string; url: string; mode: 'direct'; headers?: StreamHttpHeaders } = {

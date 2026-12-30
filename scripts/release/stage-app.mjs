@@ -26,12 +26,14 @@ const nodeModulesDir = path.join(repoRoot, 'node_modules');
 const backendDist = path.join(repoRoot, 'apps', 'backend', 'dist');
 const frontendDist = path.join(repoRoot, 'apps', 'frontend', 'dist');
 const contractsDir = path.join(repoRoot, 'packages', 'contracts');
+const gatewayDir = path.join(repoRoot, 'packages', 'gateway');
 
 for (const required of [
   path.join(backendDist, 'main.js'),
   path.join(backendDist, 'preload.cjs'),
   path.join(frontendDist, 'index.html'),
   path.join(contractsDir, 'dist', 'index.js'),
+  path.join(gatewayDir, 'dist', 'index.js'),
 ]) {
   if (!existsSync(required)) {
     throw new Error(`artefato ausente: ${required} — rode \`npm run build\` antes.`);
@@ -52,6 +54,10 @@ const productionDeps = {
   'react-dom': frontendPkg.dependencies['react-dom'],
   '@tanstack/react-virtual': frontendPkg.dependencies['@tanstack/react-virtual'],
   '@m3udeck/contracts': readPackage(contractsDir).version,
+  // main.js empacotado importa gateway-host.js estaticamente → o package
+  // inteiro (dist) precisa estar no app; a resolução recursiva puxa
+  // express e transitivas a partir do seu package.json.
+  '@m3udeck/gateway': readPackage(gatewayDir).version,
 };
 const optionalDeps = { 'electron-updater': 'latest' };
 // electron-builder exige range semver (>=4.0.0) no package.json do app

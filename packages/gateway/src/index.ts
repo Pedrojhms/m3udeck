@@ -14,3 +14,4 @@ export {
   type SyncJobView,
 } from './jobs.js';
 export { requireBearerToken } from './auth.js';
+export { isStreamableUrl, redactStreamUrl } from './urls.js';

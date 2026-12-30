@@ -33,6 +33,20 @@ http://stream.local/movie-a
 http://stream.local/series-b
 `;
 
+/**
+ * Fixture de regressão (BLOCKER rodada 1): fontes kind 'file' rodam o parser
+ * com allowLocalPaths, então file:// e caminhos absolutos Windows/UNC/POSIX
+ * chegam ao Store como streamUrl — a fronteira do gateway nunca os expõe.
+ */
+const LOCAL_PATHS_M3U = `#EXTM3U
+#EXTINF:0 group-title="Locais",Arquivo Local
+file:///C:/videos/arquivo.mkv
+#EXTINF:0 group-title="Locais",Caminho Windows
+C:\\videos\\windows.mkv
+#EXTINF:0 group-title="Locais",HTTP Ok
+http://stream.local/ok
+`;
+
 /** Opener controlável: atraso mutável para abrir a janela de 429 no teste. */
 let openerDelayMs = 0;
 const opener: RemoteStreamOpener = {
@@ -410,5 +424,46 @@ describe('gateway /api/v1', () => {
     const found = store.findItemById(items[0]!.id);
     expect(found?.title).toBe('Filme A');
     expect(found?.sourceId).toBe(localSourceId);
+  });
+});
+
+describe('fronteira de URLs (ADR-004 §2): file:// e caminhos absolutos nunca saem pela LAN', () => {
+  beforeAll(async () => {
+    writeFileSync(join(dir, 'local-paths.m3u'), LOCAL_PATHS_M3U, 'utf8');
+    const source = playlists.addSource({
+      kind: 'file',
+      name: 'Locais',
+      location: join(dir, 'local-paths.m3u'),
+    });
+    await playlists.syncSource(source.id);
+  });
+
+  it('/stream/:id responde 404 para file:// e caminho absoluto; http continua 200', async () => {
+    const items = await catalogItems('?groupTitle=Locais');
+    expect(items).toHaveLength(3);
+    const byTitle = new Map(items.map((item) => [item.title, item]));
+
+    for (const title of ['Arquivo Local', 'Caminho Windows']) {
+      const item = byTitle.get(title)!;
+      // Catálogo redige a URL não-streamável (nunca o valor cru).
+      expect(item.streamUrl).toBe('');
+      await expectError(await get(`/api/v1/stream/${item.id}`), 'not_found', 404);
+    }
+
+    const ok = byTitle.get('HTTP Ok')!;
+    expect(ok.streamUrl).toBe('http://stream.local/ok');
+    const res = await get(`/api/v1/stream/${ok.id}`);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { url: string }).url).toBe('http://stream.local/ok');
+  });
+
+  it('catálogo não vaza file:// nem caminhos absolutos em nenhum perfil', async () => {
+    for (const profile of ['desktop', 'mobile', 'tv']) {
+      const items = await catalogItems(`?groupTitle=Locais&profile=${profile}`);
+      expect(items).toHaveLength(3);
+      for (const item of items) {
+        expect(item.streamUrl === '' || /^https?:\/\//i.test(item.streamUrl)).toBe(true);
+      }
+    }
   });
 });
