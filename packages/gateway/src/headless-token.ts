@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 /**
@@ -33,6 +33,16 @@ export function loadOrGenerateToken(dataDir: string): HeadlessToken {
   }
   mkdirSync(dataDir, { recursive: true });
   const token = randomBytes(32).toString('hex');
-  writeFileSync(file, token, 'utf8');
+  // N1: escrita atômica (tmp + rename) com mode 0o600 — um crash no meio da
+  // escrita não deixa o arquivo truncado (a auto-cura geraria token novo e o
+  // pareamento quebraria).
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    writeFileSync(tmp, token, { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmp, file);
+  } catch (error) {
+    unlinkSync(tmp);
+    throw error;
+  }
   return { token, generated: true };
 }

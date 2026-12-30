@@ -113,23 +113,26 @@ export class GatewayHost {
     this.lastError = null;
     // Nitpick #8: o módulo do gateway (e o Express que ele carrega) só é
     // importado no primeiro enable — o boot do app com o gateway desligado
-    // não paga o custo do import.
-    const { createGateway } = await import('@m3udeck/gateway');
-    const server = createGateway({
-      playlists: this.deps.playlists,
-      catalog: this.deps.catalog,
-      store: this.deps.store,
-      token: this.settings.token,
-      port: this.settings.port,
-      host: this.host,
-      version: this.deps.version,
-    });
+    // não paga o custo do import. N10: o import está DENTRO do try — uma
+    // falha de import preenche lastError (a UI de falha aparece) em vez de
+    // virar promise rejeitada sem tratamento no boot.
+    let server: GatewayServer | null = null;
     try {
+      const { createGateway } = await import('@m3udeck/gateway');
+      server = createGateway({
+        playlists: this.deps.playlists,
+        catalog: this.deps.catalog,
+        store: this.deps.store,
+        token: this.settings.token,
+        port: this.settings.port,
+        host: this.host,
+        version: this.deps.version,
+      });
       await server.listen();
       this.server = server;
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : String(error);
-      await server.close().catch(() => undefined);
+      if (server !== null) await server.close().catch(() => undefined);
     }
   }
 

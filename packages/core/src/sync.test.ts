@@ -247,10 +247,11 @@ describe('SyncService', () => {
   });
 
   it('#9: falha em um sync não trava o lock da fonte (próximo sync roda)', async () => {
-    let fail = true;
+    let calls = 0;
     const tracked = new SyncService(store, {
       async openRemoteStream() {
-        if (fail) throw new Error('boom');
+        calls += 1;
+        if (calls === 1) throw new Error('boom');
         const bytes = new TextEncoder().encode(
           ['#EXTM3U', '#EXTINF:-1,Canal', 'https://stream.example/x.m3u8'].join('\n'),
         );
@@ -262,9 +263,15 @@ describe('SyncService', () => {
     });
     const source = baseSource({ location: 'https://example.com/x.m3u' });
     store.saveSources([source]);
-    await expect(tracked.syncSource(source)).rejects.toThrow(/boom/);
-    fail = false;
-    const result = await tracked.syncSource(source);
-    expect(result.parsedCount).toBe(1);
+    // N12: o sync que falha é disparado EM PARALELO com o seguinte — o
+    // segundo passa por previous.catch(() => undefined) (o lock não trava
+    // após rejeição). Em sequência esse caminho nunca seria exercitado.
+    const [first, second] = await Promise.allSettled([
+      tracked.syncSource(source),
+      tracked.syncSource(source),
+    ]);
+    expect(first.status).toBe('rejected');
+    expect(second.status).toBe('fulfilled');
+    expect(second.status === 'fulfilled' && second.value.parsedCount).toBe(1);
   });
 });

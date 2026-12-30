@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -65,5 +65,13 @@ describe('loadOrGenerateToken (token headless persistido)', () => {
     const a = loadOrGenerateToken(makeDir());
     const b = loadOrGenerateToken(makeDir());
     expect(a.token).not.toBe(b.token);
+  });
+
+  it('N1: escrita atômica não deixa resíduo .tmp no dataDir', () => {
+    const dir = makeDir();
+    const result = loadOrGenerateToken(dir);
+    const leftovers = readdirSync(dir).filter((name) => name.endsWith('.tmp'));
+    expect(leftovers).toEqual([]);
+    expect(readFileSync(path.join(dir, 'gateway-token'), 'utf8')).toBe(result.token);
   });
 });

@@ -11,22 +11,34 @@ import type { Store } from '@m3udeck/core';
 
 type Interfaces = Record<string, NetworkInterfaceInfo[]>;
 
-const state = vi.hoisted(() => ({ interfaces: {} as Interfaces, calls: [] as unknown[] }));
+const state = vi.hoisted(() => ({
+  interfaces: {} as Interfaces,
+  calls: [] as unknown[],
+  /** Quantas vezes o módulo @m3udeck/gateway foi AVALIADO (factory do mock). */
+  imported: 0,
+}));
 
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>();
   return { ...actual, networkInterfaces: () => state.interfaces };
 });
 
-vi.mock('@m3udeck/gateway', () => ({
-  createGateway: (options: unknown) => {
-    state.calls.push(options);
-    return {
-      listen: async () => 8787,
-      close: async () => undefined,
-    };
-  },
-}));
+vi.mock('@m3udeck/gateway', () => {
+  // B1: a contagem aqui mede a AVALIAÇÃO do módulo (o que um import estático
+  // no topo de gateway-host.ts dispararia no load do arquivo de teste) — não
+  // só createGateway(). Com import estático, imported já nasce 1 e o teste
+  // falha.
+  state.imported += 1;
+  return {
+    createGateway: (options: unknown) => {
+      state.calls.push(options);
+      return {
+        listen: async () => 8787,
+        close: async () => undefined,
+      };
+    },
+  };
+});
 
 import { GatewayHost } from './gateway-host.js';
 
@@ -53,6 +65,7 @@ function iface(address: string, internal = false): NetworkInterfaceInfo {
 
 beforeEach(() => {
   state.calls.length = 0;
+  state.imported = 0;
   state.interfaces = {};
 });
 
@@ -62,6 +75,8 @@ describe('gateway-host: Express lazy (nitpick #8)', () => {
     expect(host.getStatus().enabled).toBe(false);
     expect(host.getStatus().running).toBe(false);
     expect(state.calls).toHaveLength(0);
+    // B1: o módulo nunca foi avaliado — nenhum import estático no topo.
+    expect(state.imported).toBe(0);
   });
 
   it('o módulo (e o Express) só é carregado no primeiro enable', async () => {
@@ -70,9 +85,12 @@ describe('gateway-host: Express lazy (nitpick #8)', () => {
     expect(status.enabled).toBe(true);
     expect(status.running).toBe(true);
     expect(state.calls).toHaveLength(1);
+    // B1: exatamente UMA avaliação do módulo no primeiro enable.
+    expect(state.imported).toBe(1);
     // Enable repetido não reimporta nem recria o servidor.
     await host.setEnabled(true);
     expect(state.calls).toHaveLength(1);
+    expect(state.imported).toBe(1);
     await host.dispose();
   });
 
