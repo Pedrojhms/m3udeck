@@ -197,7 +197,7 @@ paths:
     post:
       tags: [catalog]
       operationId: setFavorite
-      summary: Alterna favorito de um item do catálogo.
+      summary: Define o favorito de um item do catálogo (o body { favorite } fixa o estado desejado).
       parameters:
         - $ref: "#/components/parameters/CatalogId"
       requestBody:

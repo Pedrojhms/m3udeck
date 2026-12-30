@@ -54,6 +54,46 @@ describe('redactMessage', () => {
     );
   });
 
+  it('redige caminhos com espaços por inteiro (não para no primeiro espaço)', () => {
+    expect(redactMessage('Falha em C:\\Meus Listas\\canais.m3u (ver log)')).toBe(
+      'Falha em [caminho] (ver log)',
+    );
+    expect(redactMessage('UNC com espaço \\\\servidor\\meus share\\x.m3u')).toBe(
+      'UNC com espaço [caminho]',
+    );
+    expect(redactMessage('POSIX com espaço /media/meus videos/x.m3u')).toBe(
+      'POSIX com espaço [caminho]',
+    );
+  });
+
+  it('redige conteúdo entre aspas que começa por caminho (erro Node EACCES)', () => {
+    expect(
+      redactMessage("EACCES: permission denied, open 'C:\\Users\\Joao Pedro\\Listas\\a b.m3u'"),
+    ).toBe("EACCES: permission denied, open '[caminho]'");
+    expect(redactMessage('open "C:\\Meus Listas\\a b.m3u" ok')).toBe('open "[caminho]" ok');
+  });
+
+  it('substitui caminho conhecido literalmente (espaços e delimitadores)', () => {
+    expect(
+      redactMessage('Falha em C:\\Listas, 2024\\x.m3u ao ler', ['C:\\Listas, 2024\\x.m3u']),
+    ).toBe('Falha em [caminho] ao ler');
+    // Caminho http(s) conhecido NÃO é substituído literalmente — credenciais
+    // continuam sendo removidas pela regex de userinfo.
+    expect(redactMessage('Baixou http://u:***@h/x', ['http://u:***@h/x'])).toBe(
+      'Baixou http://h/x',
+    );
+  });
+
+  it('não confunde barra solta com caminho nem senha com @ sem codificar', () => {
+    expect(redactMessage('HTTP 404 / Not Found')).toBe('HTTP 404 / Not Found');
+    expect(redactMessage('Falha em http://u:***@ss@host/x')).toBe('Falha em http://host/x');
+  });
+
+  it('casa caminho Windows após _ ou dígito', () => {
+    expect(redactMessage('_C:\\dados\\x.m3u')).toBe('_[caminho]');
+    expect(redactMessage('2C:\\dados\\x.m3u')).toBe('2[caminho]');
+  });
+
   it('é idempotente', () => {
     const once = redactMessage('Erro em C:\\dados\\x.m3u com http://u:p@h/y');
     expect(redactMessage(once)).toBe(once);

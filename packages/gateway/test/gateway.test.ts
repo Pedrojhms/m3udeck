@@ -57,10 +57,13 @@ http://stream.local/ok
 let openerDelayMs = 0;
 /** Quando o location contém este marcador, o opener falha com mensagem suja. */
 let openerFailLocation: string | null = null;
+/** Quando definido, o opener lança esta mensagem verbatim (formato erro Node). */
+let openerThrowMessage: string | null = null;
 const opener: RemoteStreamOpener = {
   async openRemoteStream(
     location: string,
   ): Promise<{ body: AsyncIterable<Uint8Array>; totalBytes: number | undefined }> {
+    if (openerThrowMessage !== null) throw new Error(openerThrowMessage);
     if (openerFailLocation !== null && location.includes(openerFailLocation)) {
       // Mensagem "suja" de propósito: credencial na URL + caminho absoluto Windows.
       throw new Error(`Falha ao baixar ${location} em C:\\dados\\x.m3u`);
@@ -549,10 +552,14 @@ describe('sanitização LAN: location e mensagens (ADR-004 §2)', () => {
       name: 'Boom',
       location: 'http://user:secret@boom.example/x.m3u',
     });
-    const res = await get(`/api/v1/sources/${source.id}/sync`, { method: 'POST' });
-    expect(res.status).toBe(202);
-    const job = await waitForJob(((await res.json()) as SyncJobView).id);
-    openerFailLocation = null;
+    let job: SyncJobView;
+    try {
+      const res = await get(`/api/v1/sources/${source.id}/sync`, { method: 'POST' });
+      expect(res.status).toBe(202);
+      job = await waitForJob(((await res.json()) as SyncJobView).id);
+    } finally {
+      openerFailLocation = null;
+    }
 
     expect(job.state).toBe('error');
     expect(job.error).toContain('[caminho]');
@@ -565,5 +572,44 @@ describe('sanitização LAN: location e mensagens (ADR-004 §2)', () => {
     expect(lastError).toContain('[caminho]');
     expect(lastError).not.toContain('user:secret');
     expect(lastError).not.toContain('C:\\dados');
+  });
+
+  it('B1: caminho da fonte com espaço é redigido por inteiro (substituição literal)', async () => {
+    const spaced = join(dir, 'minhas listas', 'canais boom.m3u');
+    const source = playlists.addSource({ kind: 'file', name: 'Com espaço', location: spaced });
+    const res = await get(`/api/v1/sources/${source.id}/sync`, { method: 'POST' });
+    expect(res.status).toBe(202);
+    const job = await waitForJob(((await res.json()) as SyncJobView).id);
+
+    expect(job.state).toBe('error');
+    expect(job.error).toBe('Falha ao ler arquivo local: [caminho]');
+    expect(job.error).not.toContain('minhas listas');
+    expect(job.error).not.toContain('canais boom');
+
+    const sources = (await (await get('/api/v1/sources')).json()) as { items: PlaylistSource[] };
+    const lastError = sources.items.find((item) => item.id === source.id)?.lastError;
+    expect(lastError).toBe('Falha ao ler arquivo local: [caminho]');
+  });
+
+  it('B1: erro Node entre aspas (open \'C:\\…\\a b.m3u\') é redigido por inteiro', async () => {
+    const source = playlists.addSource({
+      kind: 'url',
+      name: 'Eaccas',
+      location: 'http://example.com/eacces.m3u',
+    });
+    openerThrowMessage = "EACCES: permission denied, open 'C:\\Users\\Joao Pedro\\Listas\\a b.m3u'";
+    let job: SyncJobView;
+    try {
+      const res = await get(`/api/v1/sources/${source.id}/sync`, { method: 'POST' });
+      expect(res.status).toBe(202);
+      job = await waitForJob(((await res.json()) as SyncJobView).id);
+    } finally {
+      openerThrowMessage = null;
+    }
+
+    expect(job.state).toBe('error');
+    expect(job.error).toBe("EACCES: permission denied, open '[caminho]'");
+    expect(job.error).not.toContain('Joao Pedro');
+    expect(job.error).not.toContain('a b.m3u');
   });
 });

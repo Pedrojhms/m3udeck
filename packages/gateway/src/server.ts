@@ -83,7 +83,9 @@ function projectCatalogItem(item: MediaItem, profile: GatewayProfile): MediaItem
  */
 function projectSource(source: PlaylistSource): PlaylistSource {
   const exposed: PlaylistSource = { ...source, location: redactLocation(source.location) };
-  if (source.lastError !== null) exposed.lastError = redactMessage(source.lastError);
+  // O core interpola `source.location` cru nas mensagens — passar o caminho
+  // conhecido garante a substituição literal por inteiro (review B1).
+  if (source.lastError !== null) exposed.lastError = redactMessage(source.lastError, [source.location]);
   return exposed;
 }
 
@@ -157,6 +159,9 @@ export function createGateway(deps: GatewayDeps): GatewayServer {
 
   async function runSync(job: SyncJob, sourceId: string): Promise<void> {
     jobs.markRunning(job.id);
+    // Caminho conhecido da fonte: mensagens do core o interpolam cru — a
+    // substituição literal garante a redação inteira (review B1).
+    const knownPath = findSource(sourceId)?.location ?? '';
     try {
       const result = await deps.playlists.syncSource(sourceId, {
         onProgress: (progress) => jobs.onProgress(job.id, progress),
@@ -164,7 +169,10 @@ export function createGateway(deps: GatewayDeps): GatewayServer {
       jobs.markDone(job.id, result.parsedCount);
     } catch (error) {
       // Fronteira da LAN: mensagem sanitizada (caminhos/credenciais redigidos).
-      jobs.markError(job.id, redactMessage(error instanceof Error ? error.message : String(error)));
+      jobs.markError(
+        job.id,
+        redactMessage(error instanceof Error ? error.message : String(error), [knownPath]),
+      );
     }
   }
 
