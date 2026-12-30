@@ -39,6 +39,16 @@ body {
   font-size: 14px;
 }
 
+/* View da Overlay (?view=overlay): a janela é transparente sobre o viewport
+   do mpv, então html/body/#root não podem pintar canvas opaco — sem isso o
+   corpo #0e1116 cobria o vídeo e o HUD o substituía em vez de ficar sobre
+   ele. A classe é aplicada no documentElement pelo main.tsx. */
+html.overlay-view,
+html.overlay-view body,
+html.overlay-view #root {
+  background: transparent;
+}
+
 button {
   font: inherit;
   color: inherit;
@@ -1546,6 +1556,19 @@ button:focus-visible {
   align-items: center;
 }
 
+/* Ponte de hover no vão de 8px entre o grupo e o popover: sem ela o cursor
+   ao subir do botão sai do :hover do grupo antes de alcançar o popover e o
+   slider fecha sem poder ser alcançado (B6 rodada 1). A ponte é filha do
+   grupo, então o hover nela mantém o popover aberto. */
+.volume-group-overlay::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 10px;
+}
+
 .volume-popover-up {
   position: absolute;
   bottom: calc(100% + 8px);
@@ -1562,7 +1585,9 @@ button:focus-visible {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity 150ms ease;
+  /* A visibility só desliga depois do fade (sem transição ela cortava o
+   * popover no meio do fade-out ao sair do hover). */
+  transition: opacity 150ms ease, visibility 0s linear 150ms;
   z-index: 10;
 }
 
@@ -1571,6 +1596,7 @@ button:focus-visible {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
+  transition: opacity 150ms ease, visibility 0s;
 }
 
 /* Slider vertical: writing-mode vertical + direction rtl inverte o preenchimento
@@ -1589,6 +1615,15 @@ button:focus-visible {
   top: auto;
   max-height: min(40vh, 360px);
   overflow-y: auto;
+}
+
+/* Em flex-column o excedente é resolvido primeiro por flex-shrink dos filhos;
+   como os botões têm overflow: hidden, seu min-height: auto resolve para 0 e
+   eles encolhem até só padding+borda (texto cortado, itens em 14px) em vez de
+   a lista rolar sob o teto. Mesma correção do card irmão FE-PLAYER-ICONS
+   (variante flow), herdada pela variante up (B1 rodada 1). */
+.tracks-menu.tracks-menu-up > * {
+  flex-shrink: 0;
 }
 
 /* Relógio posição/duração no grupo direito da overlay. */

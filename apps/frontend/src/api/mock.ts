@@ -129,6 +129,7 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApiWithPr
   const pickFilePath = options.pickFilePath ?? 'C:\\Users\\demo\\Downloads\\nova-playlist.m3u8';
   const pickBinary = options.pickBinaryPathValue ?? 'C:\\Tools\\mpv\\mpv.exe';
   const durationSec = options.durationSec === undefined ? 3600 : options.durationSec;
+  const bufferedAheadSec = options.bufferedAheadSec ?? null;
   const playLoadingMs = options.playLoadingMs ?? 0;
   let failPlayWith = options.failPlayWith;
   const viewportListener = options.viewportListener;
@@ -466,6 +467,7 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApiWithPr
         playerState.currentTitle = request.title;
         playerState.positionSec = request.startPositionSec ?? 0;
         playerState.durationSec = durationSec;
+        playerState.bufferedAheadSec = bufferedAheadSec;
         playerState.seekable = durationSec != null && durationSec > 0;
         playerState.errorMessage = null;
         playerState.status = engineAvailable && binaryPath != null ? 'loading' : 'missing_binary';
@@ -506,6 +508,7 @@ export function createMockBridge(options: MockOptions = {}): IptvBridgeApiWithPr
         playerState.currentTitle = null;
         playerState.positionSec = 0;
         playerState.durationSec = null;
+        playerState.bufferedAheadSec = null;
         playerState.seekable = false;
         playerState.errorMessage = null;
         playerState.tracks = [];

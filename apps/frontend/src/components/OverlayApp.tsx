@@ -7,11 +7,12 @@ import { PlayerControlsBar } from './PlayerControlsBar.js';
 import { FullscreenExitIcon } from './icons.js';
 
 // Janela Overlay HUD (PLAYER-OVERLAY-FE): view `?view=overlay` servida pelo
-// MESMO bundle da janela principal (o Main cria a janela transparente e
-// transparente-clique-through sobre o viewport do mpv). Controles em ícones
-// SVG sobre o vídeo, com auto-hide suave: ~2,8 s sem movimento (reproduzindo)
-// o HUD some com fade leaving 100% do vídeo livre; mouse sobre os controles,
-// popover aberto ou mídia pausada seguram o HUD visível.
+// MESMO bundle da janela principal (o Main cria a janela com fundo
+// transparente sobre o viewport do mpv — a janela em si não é click-through).
+// Controles em ícones SVG sobre o vídeo, com auto-hide suave: ~2,8 s sem
+// movimento (reproduzindo) o HUD some com fade-out deixando 100% do vídeo
+// livre; mouse sobre os controles, popover aberto ou mídia pausada seguram o
+// HUD visível.
 //
 // Interações:
 // - clique simples na área transparente: play/pause;
@@ -51,6 +52,14 @@ export function OverlayApp({ bridge }: OverlayAppProps) {
   // reproduzindo; segure por mouse sobre controles, popover aberto ou pausa.
   const [hudVisible, setHudVisible] = useState(true);
   const [interaction, setInteraction] = useState(false);
+  // Mouse parado sobre qualquer faixa do HUD (topo ou base — seek, título,
+  // botão de sair inclusos): segura o HUD visível mesmo sem movimento (B7).
+  const [hudHover, setHudHover] = useState(false);
+  // Arraste do seek: o thumb segue o ponteiro durante o arraste e o commit
+  // (seek absoluto) só acontece em pointerup/keyup/blur — sem estado de drag
+  // o slider controlado pelo positionSec do motor nunca sai da posição do mpv
+  // e o motor recebe enxurrada de seeks durante o arraste (B2).
+  const [seekDrag, setSeekDrag] = useState<number | null>(null);
   const hideTimer = useRef<number | null>(null);
   const paused = state?.status === 'paused';
 
@@ -63,24 +72,25 @@ export function OverlayApp({ bridge }: OverlayAppProps) {
 
   const scheduleHide = useCallback(() => {
     clearHideTimer();
-    if (paused || interaction) return;
+    if (paused || interaction || hudHover) return;
     hideTimer.current = window.setTimeout(() => setHudVisible(false), HUD_HIDE_MS);
-  }, [paused, interaction]);
+  }, [paused, interaction, hudHover]);
 
   const showHud = useCallback(() => {
     setHudVisible(true);
     scheduleHide();
   }, [scheduleHide]);
 
-  // Pausa/interação seguram o HUD; ao soltar, agenda o esconder.
+  // Pausa/interação/mouse sobre as faixas seguram o HUD; ao soltar, agenda o
+  // esconder.
   useEffect(() => {
-    if (paused || interaction) {
+    if (paused || interaction || hudHover) {
       clearHideTimer();
       setHudVisible(true);
     } else {
       scheduleHide();
     }
-  }, [paused, interaction, scheduleHide]);
+  }, [paused, interaction, hudHover, scheduleHide]);
 
   useEffect(() => clearHideTimer, []);
 
@@ -91,6 +101,12 @@ export function OverlayApp({ bridge }: OverlayAppProps) {
     } catch (error) {
       setActionError(error instanceof Error ? error.message : String(error));
     }
+  };
+
+  // Fim do arraste do seek: commita a posição arrastada uma única vez.
+  const commitSeek = (value: number) => {
+    setSeekDrag(null);
+    void run(() => bridge.player.seek(value, 'absolute'));
   };
 
   // Clique simples alterna play/pause; duplo clique alterna tela cheia.
@@ -134,7 +150,9 @@ export function OverlayApp({ bridge }: OverlayAppProps) {
   });
 
   const status = state?.status ?? 'idle';
-  const showBars = mediaActive(status) || viewState.fullscreen;
+  // A janela Overlay só existe com mídia ativa (o Main a destrói em
+  // idle/missing_binary), então viewState.fullscreen não entra no cálculo.
+  const showBars = mediaActive(status);
   const seekable = state?.seekable ?? false;
   const durationSec = state?.durationSec ?? null;
   const bufferedAheadSec = state?.bufferedAheadSec ?? null;
@@ -166,7 +184,13 @@ export function OverlayApp({ bridge }: OverlayAppProps) {
     >
       {showBars && (
         <>
-          <header className="overlay-top" data-hud-controls data-testid="overlay-top">
+          <header
+            className="overlay-top"
+            data-hud-controls
+            data-testid="overlay-top"
+            onMouseEnter={() => setHudHover(true)}
+            onMouseLeave={() => setHudHover(false)}
+          >
             <div className="overlay-title-group">
               <h1 className="overlay-title" data-testid="overlay-title">
                 {state?.currentTitle ?? 'Sem mídia'}
@@ -193,9 +217,15 @@ export function OverlayApp({ bridge }: OverlayAppProps) {
             )}
           </header>
 
-          <footer className="overlay-bottom" data-hud-controls data-testid="overlay-bottom">
+          <footer
+            className="overlay-bottom"
+            data-hud-controls
+            data-testid="overlay-bottom"
+            onMouseEnter={() => setHudHover(true)}
+            onMouseLeave={() => setHudHover(false)}
+          >
             {canSeek && (
-              <div className="overlay-seek-row">
+              <div className="overlay-seek-row" data-testid="overlay-seek">
                 <div className="overlay-seek-track">
                   {bufferedAheadSec != null && durationSec != null && (
                     <span
@@ -217,12 +247,18 @@ export function OverlayApp({ bridge }: OverlayAppProps) {
                     min={0}
                     max={durationSec}
                     step={1}
-                    value={Math.min(positionSec, durationSec)}
+                    value={Math.min(seekDrag ?? positionSec, durationSec)}
                     data-testid="overlay-seek-slider"
                     aria-label="Posição"
-                    onChange={(e) => {
-                      const value = Number(e.target.value);
-                      void run(() => bridge.player.seek(value, 'absolute'));
+                    onChange={(e) => setSeekDrag(Number(e.target.value))}
+                    onPointerUp={() => {
+                      if (seekDrag !== null) commitSeek(seekDrag);
+                    }}
+                    onKeyUp={() => {
+                      if (seekDrag !== null) commitSeek(seekDrag);
+                    }}
+                    onBlur={() => {
+                      if (seekDrag !== null) commitSeek(seekDrag);
                     }}
                   />
                 </div>

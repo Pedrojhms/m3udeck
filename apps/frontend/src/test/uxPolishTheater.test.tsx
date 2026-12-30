@@ -242,7 +242,10 @@ describe('atalhos de teclado globais', () => {
   });
 
   it('T alterna o Modo Teatro (recolhe catálogo e restaura)', async () => {
-    const { user } = await setup();
+    const { user, row } = await setup();
+    // Com mídia ativa a barra do painel fica oculta no Teatro (a Overlay cobre
+    // o vídeo); sem mídia a barra permanece (B4 rodada 1).
+    await playFirst(user, row);
     blurActive();
 
     await user.keyboard('t');
@@ -411,7 +414,10 @@ describe('Modo Teatro e bounds do mpv', () => {
   });
 
   it('botão Expandir recolhe o catálogo e o vídeo ocupa a área principal', async () => {
-    const { user } = await setup();
+    const { user, row } = await setup();
+    // Com mídia ativa a barra do painel fica oculta no Teatro (a Overlay cobre
+    // o vídeo); sem mídia a barra permanece (B4 rodada 1).
+    await playFirst(user, row);
     await user.click(screen.getByTestId('theater-btn'));
 
     expectHiddenCatalog();
@@ -553,7 +559,10 @@ describe('M5-D — Modo Teatro 100% altura e HUD compacto', () => {
   });
 
   it('No Teatro a barra do painel fica oculta — a Overlay cobre o vídeo', async () => {
-    const { user } = await setup();
+    const { user, row } = await setup();
+    // A barra só some com mídia ativa (a Overlay existe apenas então); sem
+    // mídia os controles do painel permanecem (B4 rodada 1).
+    await playFirst(user, row);
     await user.click(screen.getByTestId('theater-btn'));
     // O wrapper .player-hud continua no DOM, mas sem conteúdo: controles,
     // seek e status só existem fora do Teatro/Tela Cheia (a barra cheia é a
@@ -592,5 +601,43 @@ describe('M5-D — Modo Teatro 100% altura e HUD compacto', () => {
     expect(base).toMatch(/flex-direction:\s*column/);
     expect(base).toMatch(/gap:\s*14px/);
     expect(stylesCss).toMatch(/\.player-panel\.theater \.player-hud\s*\{[^}]*gap:\s*10px/s);
+  });
+});
+
+describe('Overlay HUD — regressões da rodada 1 (review)', () => {
+  /** Corpo da primeira regra do seletor no styles.css real. */
+  function ruleBody(selector: string): string {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = stylesCss.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, 's'));
+    return match?.[1] ?? '';
+  }
+
+  it('B1: menu de faixas da overlay com flex-shrink: 0 nos filhos (lista rola, itens não esmagam)', () => {
+    // Em flex-column o excedente é resolvido por flex-shrink dos filhos; como
+    // os botões têm overflow: hidden, seu min-height: auto resolve para 0 e
+    // eles encolhem até só padding+borda em vez de a lista rolar sob o teto.
+    expect(ruleBody('.tracks-menu.tracks-menu-up > *')).toMatch(/flex-shrink:\s*0/);
+    // O teto de altura e o overflow continuam na regra do popover.
+    expect(ruleBody('.tracks-menu-up')).toMatch(/max-height:\s*min\(40vh,\s*360px\)/);
+    expect(ruleBody('.tracks-menu-up')).toMatch(/overflow-y:\s*auto/);
+  });
+
+  it('B3: view da overlay com html/body/#root transparentes (o vídeo aparece atrás do HUD)', () => {
+    expect(stylesCss).toMatch(
+      /html\.overlay-view,\s*html\.overlay-view body,\s*html\.overlay-view #root\s*\{[^}]*background:\s*transparent/,
+    );
+    // O fundo opaco padrão continua existindo para a janela principal.
+    expect(ruleBody('body')).toMatch(/background:\s*var\(--bg\)/);
+  });
+
+  it('B6: popover de volume com ponte de hover no vão e visibility só desliga após o fade', () => {
+    // Ponte: cobre o vão de 8px entre o grupo e o popover — o cursor ao subir
+    // do botão permanece no :hover do grupo e alcança o slider.
+    const bridge = ruleBody('.volume-group-overlay::before');
+    expect(bridge).toMatch(/bottom:\s*100%/);
+    expect(bridge).toMatch(/height:\s*10px/);
+    // A visibility só desliga depois do fade-out (sem transição ela cortava o
+    // popover no meio do fade ao sair do hover).
+    expect(ruleBody('.volume-popover-up')).toMatch(/visibility 0s linear 150ms/);
   });
 });

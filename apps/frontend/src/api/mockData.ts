@@ -20,6 +20,8 @@ export interface MockOptions {
   pickBinaryPathValue?: string | null;
   /** Duração reportada ao reproduzir (VOD). `null` simula canal ao vivo (sem seek). Padrão 3600. */
   durationSec?: number | null;
+  /** Trecho pré-carregado reportado ao reproduzir (faixa de buffer da seek). Padrão null. */
+  bufferedAheadSec?: number | null;
   /** Milissegundos entre o estado `loading` e `playing` após `play()`. Padrão 0. */
   playLoadingMs?: number;
   /** Quando definido, o próximo `play()` falha com esta mensagem (consumida na primeira tentativa). */

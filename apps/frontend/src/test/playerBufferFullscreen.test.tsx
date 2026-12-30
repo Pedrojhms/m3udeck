@@ -298,7 +298,7 @@ describe('Overlay HUD sobre o vídeo (PLAYER-OVERLAY-FE)', () => {
   });
 
   it('faixa de buffer na seek da overlay (posição + bufferedAheadSec)', async () => {
-    const bridge = createMockBridge({ engineAvailable: true });
+    const bridge = createMockBridge({ engineAvailable: true, bufferedAheadSec: 300 });
     render(<OverlayApp bridge={bridge} />);
     await act(async () => {
       await bridge.player.play({
@@ -312,18 +312,68 @@ describe('Overlay HUD sobre o vídeo (PLAYER-OVERLAY-FE)', () => {
     act(() => {
       vi.advanceTimersByTime(0);
     });
-    await act(async () => {
-      await bridge.player.seek(600, 'absolute');
+    // Sem o bufferedAheadSec no mock o teste seria tautológico (a faixa nunca
+    // existiria e o if/else passaria igual). Com a opção, a faixa existe e as
+    // geometrias saem de posição (600s) e buffer (300s) sobre a duração
+    // (3600s): left 16,667%, width 8,333%.
+    const band = screen.getByTestId('overlay-seek-buffer-band');
+    const left = Number.parseFloat((band as HTMLElement).style.left);
+    const width = Number.parseFloat((band as HTMLElement).style.width);
+    expect(left).toBeCloseTo((600 / 3600) * 100, 3);
+    expect(width).toBeCloseTo((300 / 3600) * 100, 3);
+  });
+
+  it('arraste do seek: o thumb acompanha o ponteiro e o commit só no pointerup', async () => {
+    const bridge = renderOverlay();
+    await play(bridge);
+    const slider = screen.getByTestId('overlay-seek-slider') as HTMLInputElement;
+    const seekSpy = vi.spyOn(bridge.player, 'seek');
+    // Durante o arraste o thumb segue o valor local — o motor não recebe
+    // enxurrada de seeks e o slider nunca volta à posição do mpv.
+    fireEvent.change(slider, { target: { value: '30' } });
+    expect(slider).toHaveValue('30');
+    expect(seekSpy).not.toHaveBeenCalled();
+    fireEvent.pointerUp(slider);
+    expect(seekSpy).toHaveBeenCalledTimes(1);
+    expect(seekSpy).toHaveBeenCalledWith(30, 'absolute');
+  });
+
+  it('foco de ponteiro não trava o auto-hide (clique em controle não segura o HUD)', async () => {
+    const bridge = renderOverlay();
+    await play(bridge);
+    // Chromium/Windows focam o <button> no clique: sem o descarte do foco de
+    // ponteiro, o auto-hide travaria após qualquer clique e o HUD nunca
+    // sumiria (B5 rodada 1). Sequência real de clique de ponteiro:
+    // pointerdown → focus → pointerup → click. O clique no mudo não pausa.
+    const mute = screen.getByTestId('overlay-mute-toggle');
+    fireEvent.pointerDown(mute);
+    fireEvent.focus(mute);
+    fireEvent.pointerUp(mute);
+    fireEvent.click(mute);
+    act(() => {
+      vi.advanceTimersByTime(2800);
     });
-    // bufferedAheadSec do mock: o mock expõe bufferedAheadSec? Se não, a faixa
-    // só aparece quando o estado a traz — neste caso o mock não seta, então a
-    // faixa fica ausente e o teste cobre o caminho negativo.
-    const band = screen.queryByTestId('overlay-seek-buffer-band');
-    if (band != null) {
-      expect(Number.parseFloat((band as HTMLElement).style.width)).toBeGreaterThan(0);
-    } else {
-      expect(screen.getByTestId('overlay-seek-slider')).toBeInTheDocument();
-    }
+    expect(screen.getByTestId('overlay-root')).toHaveClass('overlay-hud-hidden');
+  });
+
+  it('mouse parado sobre a barra de seek segura o HUD', async () => {
+    const bridge = renderOverlay();
+    await play(bridge);
+    fireEvent.mouseEnter(screen.getByTestId('overlay-seek'));
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(screen.getByTestId('overlay-root')).not.toHaveClass('overlay-hud-hidden');
+  });
+
+  it('mouse parado sobre o topo (título/botão de sair) segura o HUD', async () => {
+    const bridge = renderOverlay();
+    await play(bridge);
+    fireEvent.mouseEnter(screen.getByTestId('overlay-top'));
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(screen.getByTestId('overlay-root')).not.toHaveClass('overlay-hud-hidden');
   });
 });
 
@@ -376,6 +426,28 @@ describe('PlayerPanel no Teatro/Tela Cheia: controles redundantes ocultos', () =
     // Em tela cheia a barra do painel some (a Overlay cobre o vídeo).
     expect(screen.queryByTestId('player-status-row')).not.toBeInTheDocument();
     expect(screen.queryByTestId('player-controls')).not.toBeInTheDocument();
+  });
+
+  it('no Teatro sem mídia os controles do painel permanecem visíveis (a Overlay não existe)', () => {
+    // A janela Overlay só existe com mídia ativa (o Main a destrói em
+    // idle/missing_binary): esconder a barra do painel incondicionalmente no
+    // Teatro deixava a tela sem nenhum controle — nem Reproduzir, nem sair do
+    // Teatro (B4 rodada 1).
+    render(
+      <PlayerPanel
+        bridge={createMockBridge({ engineAvailable: true })}
+        selected={ITEM}
+        state={makeState({ status: 'idle', currentItemId: null, currentTitle: null })}
+        diagnostics={DIAGNOSTICS}
+        onDiagnostics={vi.fn()}
+        theater
+        onToggleTheater={vi.fn()}
+        playSignal={null}
+        fullscreenToggleRef={{ current: null }}
+      />,
+    );
+    expect(screen.getByTestId('player-status-row')).toBeInTheDocument();
+    expect(screen.getByTestId('player-controls')).toBeInTheDocument();
   });
 });
 

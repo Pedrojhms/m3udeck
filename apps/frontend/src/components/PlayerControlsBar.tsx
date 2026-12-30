@@ -176,10 +176,15 @@ export function PlayerControlsBar({
   // (:hover/:focus-within), mas o auto-hide precisa saber que está ativo.
   const [volumeHover, setVolumeHover] = useState(false);
 
-  // Interação ativa (mouse sobre a barra, foco dentro ou popover aberto)
-  // segura o HUD visível no auto-hide da Overlay.
+  // Interação ativa (mouse sobre a barra, foco de teclado dentro ou popover
+  // aberto) segura o HUD visível no auto-hide da Overlay.
   const [barHovered, setBarHovered] = useState(false);
   const [barFocused, setBarFocused] = useState(false);
+  // Chromium/Windows focam o <button> no clique: contar esse foco como
+  // interação travaria o auto-hide após qualquer clique em um controle (B5).
+  // Só o foco de teclado segura o HUD — o foco de ponteiro é descartado no
+  // próprio evento de foco (a flag é marcada no pointerdown do clique).
+  const pointerFocus = useRef(false);
   useEffect(() => {
     onInteractionChange?.(barHovered || barFocused || tracksOpen || volumeHover);
   }, [barHovered, barFocused, tracksOpen, volumeHover, onInteractionChange]);
@@ -290,7 +295,19 @@ export function PlayerControlsBar({
       data-testid={`${p}player-controls`}
       onMouseEnter={() => setBarHovered(true)}
       onMouseLeave={() => setBarHovered(false)}
-      onFocus={() => setBarFocused(true)}
+      onPointerDown={() => {
+        pointerFocus.current = true;
+      }}
+      onPointerUp={() => {
+        pointerFocus.current = false;
+      }}
+      onFocus={() => {
+        if (pointerFocus.current) {
+          pointerFocus.current = false;
+          return;
+        }
+        setBarFocused(true);
+      }}
       onBlur={() => setBarFocused(false)}
     >
       <div className="controls-group controls-left">

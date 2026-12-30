@@ -100,6 +100,10 @@ export function usePlayerShortcuts(
       // comando à janela principal. Na janela principal vale a guarda
       // tradicional: só age com o stage em tela cheia.
       if (key === 'Escape') {
+        // Com o menu de faixas aberto, o Esc fecha apenas o menu — o listener
+        // do menu (document, fase de bolha) cuida do fechamento; o atalho
+        // global não pode sair da tela cheia junto (N3 rodada 1).
+        if (document.querySelector('[role="menu"]') != null) return;
         if (actions.onExitFullscreen != null) {
           event.preventDefault();
           actions.onExitFullscreen();
