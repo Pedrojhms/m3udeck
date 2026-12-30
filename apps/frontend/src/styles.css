@@ -865,23 +865,25 @@ button:focus-visible {
 
 /* HUD de tela cheia: a faixa inferior dockada encosta na borda do monitor —
    abrir para BAIXO jogaria o popover para fora da tela. Aqui o menu flui
-   como linha própria da barra unificada (flex-basis 100%): a faixa expande
-   para cima, a viewport encolhe (flex 1 1 auto + min-height 0) e o
-   ResizeObserver reajusta a janela do mpv. Nunca abre para cima sobre a
-   .player-viewport (a janela owned cobriria o popover). */
+   como linha PRÓPRIA da barra unificada: o wrapper .tracks-menu-row ocupa a
+   linha inteira (flex 0 0 100%) e alinha o menu à direita (justify-content
+   flex-end); a faixa expande para cima, a viewport encolhe (flex 1 1 auto +
+   min-height 0) e o ResizeObserver reajusta a janela do mpv. Nunca abre para
+   cima sobre a .player-viewport (a janela owned cobriria o popover). */
+.tracks-menu-row {
+  flex: 0 0 100%;
+  display: flex;
+  justify-content: flex-end;
+}
+
 .tracks-menu.tracks-menu-flow {
   position: static;
-  flex-basis: 100%;
   min-width: 0;
   /* Listas longas (VOD MKV com 16+ legendas): sem teto o menu cresceria sem
      limite, a viewport (flex 1 1 auto + min-height 0) colapsaria a 0×0 e o
      excedente ficaria inalcançável (.player-stage:fullscreen não rola). */
   max-height: min(40vh, 360px);
   overflow-y: auto;
-  /* Itens não esticam pela faixa inteira (~1920px): teto + alinhamento à
-     direita, junto ao botão de faixas. */
-  max-width: 420px;
-  align-self: flex-end;
   margin-top: 6px;
   z-index: auto;
 }

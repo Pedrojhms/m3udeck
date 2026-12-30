@@ -572,7 +572,8 @@ export function PlayerPanel({
                 mantém o testid essencial hud-exit-btn. Sem teatro no HUD (o
                 catálogo já está recolhido). No HUD o menu de faixas não abre
                 como popover absoluto (sairia da tela / cobriria a viewport):
-                flui como linha própria da barra (.tracks-menu-flow). */}
+                flui como linha própria da barra (wrapper .tracks-menu-row +
+                .tracks-menu-flow). */}
             <PlayerControlsBar
               bridge={bridge}
               state={state}

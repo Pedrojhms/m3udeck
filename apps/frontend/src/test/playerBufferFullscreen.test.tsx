@@ -288,11 +288,15 @@ describe('HUD de tela cheia com auto-hide (Marco 5, Ponto E-FE)', () => {
     enterFullscreen();
     fireEvent.click(screen.getByTestId('hud-tracks-btn'));
     const menu = screen.getByTestId('hud-tracks-menu');
-    // Linha própria da barra unificada (position: static via .tracks-menu-flow):
-    // a faixa inferior dockada expande e a viewport encolhe — o popover
-    // absoluto para BAIXO abriria fora da tela na borda inferior do monitor.
+    // Linha própria da barra unificada: o wrapper .tracks-menu-row (flex
+    // 0 0 100% + justify-content flex-end) ocupa a linha inteira e o menu
+    // (.tracks-menu-flow, position: static) flui dentro dele — a faixa
+    // inferior dockada expande e a viewport encolhe; o popover absoluto para
+    // BAIXO abriria fora da tela na borda inferior do monitor.
     expect(menu).toHaveClass('tracks-menu-flow');
-    expect(menu.parentElement).toHaveClass('player-controls');
+    const row = menu.parentElement;
+    expect(row).toHaveClass('tracks-menu-row');
+    expect(row?.parentElement).toHaveClass('player-controls');
     // O menu não fica dentro do wrap do botão (que só ancora o popover do painel).
     expect(menu.closest('.tracks-wrap')).toBeNull();
   });

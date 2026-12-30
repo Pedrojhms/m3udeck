@@ -23,8 +23,8 @@ import {
 // Grupo direito: botão de faixas (áudio/legendas) com popover escuro abrindo
 // para BAIXO (fora da .player-viewport); no HUD de tela cheia o menu não
 // pode abrir sobre a janela mpv nem fora da tela, então flui como linha
-// própria da barra (.tracks-menu-flow, com teto de altura e rolagem), modo
-// teatro e tela cheia.
+// própria da barra (wrapper .tracks-menu-row com flex 0 0 100% + menu
+// .tracks-menu-flow com teto de altura e rolagem), modo teatro e tela cheia.
 //
 // O componente está presente em dois pontos do DOM a cada render (barra do painel
 // + barra do HUD em tela cheia), então todo data-testid recebe o prefixo
@@ -352,13 +352,15 @@ export function PlayerControlsBar({
         </button>
       </div>
       {hud && tracksOpen && (
-        <div
-          className="tracks-menu tracks-menu-flow"
-          data-testid={`${p}tracks-menu`}
-          role="menu"
-          ref={tracksMenuRef}
-        >
-          {menuContent}
+        <div className="tracks-menu-row">
+          <div
+            className="tracks-menu tracks-menu-flow"
+            data-testid={`${p}tracks-menu`}
+            role="menu"
+            ref={tracksMenuRef}
+          >
+            {menuContent}
+          </div>
         </div>
       )}
     </div>
