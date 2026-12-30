@@ -878,14 +878,24 @@ button:focus-visible {
 
 .tracks-menu.tracks-menu-flow {
   position: static;
-  min-width: 0;
+  /* Mesmo piso do popover do painel (230px): com rótulos curtos ("Desligadas")
+     o menu do HUD ficaria mais estreito que o do painel. */
+  min-width: min(230px, 100%);
   /* Listas longas (VOD MKV com 16+ legendas): sem teto o menu cresceria sem
      limite, a viewport (flex 1 1 auto + min-height 0) colapsaria a 0×0 e o
      excedente ficaria inalcançável (.player-stage:fullscreen não rola). */
   max-height: min(40vh, 360px);
   overflow-y: auto;
-  margin-top: 6px;
   z-index: auto;
+}
+
+/* Em flex-column o excedente é resolvido primeiro por flex-shrink dos filhos;
+   como os botões têm overflow: hidden, seu min-height: auto resolve para 0 e
+   eles encolhem até só padding+borda (texto cortado) em vez de a lista rolar.
+   flex-shrink: 0 mantém a altura natural dos itens — o teto acima corta e a
+   rolagem interna entrega o excedente. */
+.tracks-menu.tracks-menu-flow > * {
+  flex-shrink: 0;
 }
 
 .tracks-menu-heading {
@@ -1409,8 +1419,12 @@ button:focus-visible {
   width: min(960px, 100%);
 }
 
-.player-panel.theater .player-controls { justify-content: center; }
-.player-panel.theater .controls-right { margin-left: 0; }
+/* Centralização do teatro vale só para a barra do painel: a barra do HUD
+   (.player-controls-hud) mantém os grupos nas bordas — com justify-content
+   center o grupo direito saltaria para o centro e o menu de faixas (linha
+   própria alinhada à direita) ficaria longe do botão de faixas. */
+.player-panel.theater .player-controls:not(.player-controls-hud) { justify-content: center; }
+.player-panel.theater .player-controls:not(.player-controls-hud) .controls-right { margin-left: 0; }
 .player-panel.theater .player-seek { width: 100%; }
 .player-panel.theater .player-status-row { justify-content: center; }
 .player-panel.theater .player-now {

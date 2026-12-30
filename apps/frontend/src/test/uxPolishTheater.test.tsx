@@ -558,9 +558,13 @@ describe('M5-D — Modo Teatro 100% altura e HUD compacto', () => {
     // Centralizado com largura limitada (não estica em ultrawide/QHD).
     expect(stylesCss).toMatch(/\.player-panel\.theater \.player-hud\s*\{[^}]*align-self:\s*center/s);
     expect(stylesCss).toMatch(/\.player-panel\.theater \.player-hud\s*\{[^}]*width:\s*min\(960px, 100%\)/s);
-    expect(ruleBody('.player-panel.theater .player-controls')).toMatch(/justify-content:\s*center/);
+    expect(ruleBody('.player-panel.theater .player-controls:not(.player-controls-hud)')).toMatch(/justify-content:\s*center/);
     // Grupo direito volta ao fluxo normal no Teatro (sem margin-left auto).
-    expect(ruleBody('.player-panel.theater .controls-right')).toMatch(/margin-left:\s*0/);
+    expect(ruleBody('.player-panel.theater .player-controls:not(.player-controls-hud) .controls-right')).toMatch(/margin-left:\s*0/);
+    // A centralização do teatro não pode vazar para a barra do HUD: sem o
+    // :not(.player-controls-hud) o grupo direito saltaria para o centro e o
+    // menu de faixas (linha própria à direita) ficaria longe do botão.
+    expect(stylesCss).not.toMatch(/\.player-panel\.theater \.player-controls\s*\{/);
     // Volume compacto ao lado do mudo (slider limitado, sem popover).
     expect(stylesCss).toMatch(/\.volume-group input\[type='range'\]\s*\{[^}]*width:\s*96px/s);
   });
