@@ -17,6 +17,7 @@ import { electronPlaylistDialogs } from './playlist-dialogs.js';
 import { createRemoteStreamOpener } from './remote-stream.js';
 import { UpdateService } from './update.js';
 import { ElectronViewportHost } from './viewport-host.js';
+import { ElectronOverlayHost } from './overlay-host.js';
 import { GatewayHost } from './gateway-host.js';
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
@@ -69,6 +70,29 @@ function resolveLogDir(): string {
 }
 
 let viewportHost: ElectronViewportHost | null = null;
+let overlayHost: ElectronOverlayHost | null = null;
+
+/**
+ * Carrega a rota leve do Overlay HUD: mesmo bundle React/Vite da janela
+ * principal, com `?view=overlay` (query no dev server; option `query` no
+ * loadFile empacotado). O mesmo `preload.cjs` sandboxed é injetado nas
+ * webPreferences da janela (ver ElectronOverlayHost).
+ */
+async function loadOverlayPage(win: BrowserWindow): Promise<void> {
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devServerUrl !== undefined && devServerUrl.length > 0) {
+    const url = new URL(devServerUrl);
+    url.searchParams.set('view', 'overlay');
+    await win.loadURL(url.toString());
+    return;
+  }
+  const frontendIndex = app.isPackaged
+    ? path.join(app.getAppPath(), 'renderer', 'index.html')
+    : path.resolve(moduleDir, '..', '..', 'frontend', 'dist', 'index.html');
+  await win.loadFile(frontendIndex, { query: { view: 'overlay' } }).catch(() => {
+    // Frontend ainda não buildado: janela em branco, sem crash.
+  });
+}
 
 function createServices(): IpcDependencies {
   // node:sqlite é o backend do catálogo (M3); sem ele, o Store cai no modo
@@ -85,6 +109,13 @@ function createServices(): IpcDependencies {
   const playlists = new PlaylistService(store, sync, electronPlaylistDialogs);
   const catalog = new CatalogService(store);
   viewportHost = new ElectronViewportHost(() => mainWindow);
+  // Overlay HUD (PLAYER-OVERLAY-BE): janela filha da viewport, criada de
+  // forma lazy — só existe com mídia ativa (applyStatus no onChange abaixo).
+  overlayHost = new ElectronOverlayHost({
+    getParent: () => viewportHost?.getWindow() ?? null,
+    preloadPath: path.join(moduleDir, 'preload.cjs'),
+    loadOverlay: loadOverlayPage,
+  });
   const player = new MpvPlayerEngine({
     store,
     resourcesDirs: resolveResourcesDirs(),
@@ -104,6 +135,10 @@ function createServices(): IpcDependencies {
       if (viewportWin !== null && win.id === viewportWin.id) continue;
       win.webContents.send(IPC_CHANNELS.PLAYER_STATE_CHANGED, state);
     }
+    // Overlay HUD lazy: cria com mídia ativa, libera em idle/stop/dispose.
+    // A janela Overlay tem página e já está em getAllWindows(), então recebe
+    // o mesmo broadcast acima sem tratamento extra.
+    overlayHost?.applyStatus(state.status);
   });
   // Update (M4): serviço construído com deps padrão (modo detectado por
   // PORTABLE_EXECUTABLE_FILE, versão via app.getVersion()); o emitter e os
@@ -219,5 +254,11 @@ app.on('before-quit', (event) => {
   void Promise.all([
     player.dispose().catch(() => undefined),
     currentServices?.gateway?.dispose().catch(() => undefined),
-  ]).finally(() => app.quit());
+  ])
+    .finally(() => {
+      // Overlay HUD: libera a janela mesmo que o dispose do motor já tenha
+      // destruído a viewport (idempotente — getWindow() vira null).
+      overlayHost?.destroy();
+      app.quit();
+    });
 });
