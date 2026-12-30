@@ -1,7 +1,7 @@
-import { existsSync, readFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadOrGenerateToken } from '../src/headless-token.js';
 
 /**
@@ -12,6 +12,34 @@ import { loadOrGenerateToken } from '../src/headless-token.js';
 
 const tempDirs: string[] = [];
 
+/** Estado do mock de node:fs para os testes do caminho de falha (B-N1). */
+const fsState = vi.hoisted(() => ({
+  failWrite: null as null | { code: string; message: string },
+  failRename: null as null | { code: string; message: string },
+}));
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  const throwIf = (
+    failure: null | { code: string; message: string },
+  ): void => {
+    if (failure !== null) {
+      throw Object.assign(new Error(failure.message), { code: failure.code });
+    }
+  };
+  return {
+    ...actual,
+    writeFileSync: (...args: Parameters<typeof actual.writeFileSync>) => {
+      throwIf(fsState.failWrite);
+      return actual.writeFileSync(...args);
+    },
+    renameSync: (...args: Parameters<typeof actual.renameSync>) => {
+      throwIf(fsState.failRename);
+      return actual.renameSync(...args);
+    },
+  };
+});
+
 function makeDir(): string {
   const dir = mkdtempSync(path.join(tmpdir(), 'm3u-gw-token-'));
   tempDirs.push(dir);
@@ -19,6 +47,8 @@ function makeDir(): string {
 }
 
 afterEach(() => {
+  fsState.failWrite = null;
+  fsState.failRename = null;
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
@@ -74,4 +104,47 @@ describe('loadOrGenerateToken (token headless persistido)', () => {
     expect(leftovers).toEqual([]);
     expect(readFileSync(path.join(dir, 'gateway-token'), 'utf8')).toBe(result.token);
   });
+
+  it('B-N1: falha do writeFileSync propaga o erro ORIGINAL e não deixa .tmp', () => {
+    const dir = makeDir();
+    fsState.failWrite = { code: 'EACCES', message: 'permissão negada' };
+    let caught: unknown = null;
+    try {
+      loadOrGenerateToken(dir);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const errno = caught as NodeJS.ErrnoException;
+    // O erro que sobe é o do writeFileSync — não um ENOENT do unlink do .tmp.
+    expect(errno.code).toBe('EACCES');
+    expect(errno.message).toBe('permissão negada');
+    expect(readdirSync(dir).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('B-N1: falha do renameSync propaga o erro ORIGINAL e limpa o .tmp', () => {
+    const dir = makeDir();
+    fsState.failRename = { code: 'EXDEV', message: 'cross-device link' };
+    let caught: unknown = null;
+    try {
+      loadOrGenerateToken(dir);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const errno = caught as NodeJS.ErrnoException;
+    expect(errno.code).toBe('EXDEV');
+    expect(errno.message).toBe('cross-device link');
+    expect(readdirSync(dir).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'N-b1: o arquivo do token é gravado com mode 0o600',
+    () => {
+      const dir = makeDir();
+      loadOrGenerateToken(dir);
+      const mode = statSync(path.join(dir, 'gateway-token')).mode & 0o777;
+      expect(mode).toBe(0o600);
+    },
+  );
 });

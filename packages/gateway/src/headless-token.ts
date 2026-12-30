@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 /**
@@ -41,7 +41,10 @@ export function loadOrGenerateToken(dataDir: string): HeadlessToken {
     writeFileSync(tmp, token, { encoding: 'utf8', mode: 0o600 });
     renameSync(tmp, file);
   } catch (error) {
-    unlinkSync(tmp);
+    // B-N1: best-effort — rmSync com force não lança quando o .tmp nunca foi
+    // criado (writeFileSync falhou antes, ex.: EACCES/ENOENT no open) nem
+    // quando já foi removido; assim o erro ORIGINAL é sempre o que sobe.
+    rmSync(tmp, { force: true });
     throw error;
   }
   return { token, generated: true };

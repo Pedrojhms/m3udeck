@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Store } from '@m3udeck/core';
 
 /**
@@ -41,9 +41,10 @@ function makeHost(gateway?: { enabled: boolean; port: number; token: string }): 
   });
 }
 
-beforeEach(() => {
-  state.imported = 0;
-});
+// N-a1: sem beforeEach zerando `imported` — contador monotônico. A factory do
+// mock roda no load do arquivo; com import estático no topo de gateway-host.ts,
+// imported já nasce 1 e a asserção toBe(0) do primeiro teste detecta a
+// regressão sem depender da ordem dos testes.
 
 describe('gateway-host: falha de import preenche lastError (N10)', () => {
   it('boot com gateway desligado não importa o módulo nem registra erro', () => {

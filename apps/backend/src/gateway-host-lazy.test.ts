@@ -65,7 +65,11 @@ function iface(address: string, internal = false): NetworkInterfaceInfo {
 
 beforeEach(() => {
   state.calls.length = 0;
-  state.imported = 0;
+  // N-a1: `imported` NÃO é zerado aqui — contador monotônico. A factory do
+  // mock roda no load do arquivo (antes de qualquer teste); com import
+  // estático no topo de gateway-host.ts, imported já nasce 1 e a asserção
+  // toBe(0) do teste "boot desligado" detecta a regressão sem depender da
+  // ordem dos testes.
   state.interfaces = {};
 });
 
