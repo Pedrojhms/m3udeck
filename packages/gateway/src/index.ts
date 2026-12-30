@@ -15,3 +15,4 @@ export {
 } from './jobs.js';
 export { requireBearerToken } from './auth.js';
 export { isStreamableUrl, redactStreamUrl } from './urls.js';
+export { redactLocation, redactMessage, redactUrlCredentials } from './redact.js';

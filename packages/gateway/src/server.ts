@@ -22,6 +22,7 @@ import {
   type GatewayProfile,
 } from './profiles.js';
 import { isStreamableUrl, redactStreamUrl } from './urls.js';
+import { redactLocation, redactMessage } from './redact.js';
 import { jobView, SyncJobManager, type SyncJob } from './jobs.js';
 
 /** Dependências injetadas no gateway (mesmo core do Desktop, sem Electron). */
@@ -72,6 +73,18 @@ function projectCatalogItem(item: MediaItem, profile: GatewayProfile): MediaItem
   const exposed: MediaItem = { ...item, streamUrl: redactStreamUrl(item.streamUrl) };
   if (item.tvgLogo !== undefined) exposed.tvgLogo = redactStreamUrl(item.tvgLogo);
   return projectItem(exposed, profile);
+}
+
+/**
+ * Projeção BFF de uma fonte: `location` local (caminho absoluto Windows/
+ * UNC/POSIX) vira string vazia e credenciais `user:pass@` saem de URLs
+ * http(s); `lastError` passa por redação de caminhos/credenciais
+ * (ADR-004 §2 — a LAN nunca vê o disco nem segredos da URL).
+ */
+function projectSource(source: PlaylistSource): PlaylistSource {
+  const exposed: PlaylistSource = { ...source, location: redactLocation(source.location) };
+  if (source.lastError !== null) exposed.lastError = redactMessage(source.lastError);
+  return exposed;
 }
 
 function parseCategory(value: string): MediaCategory {
@@ -150,7 +163,8 @@ export function createGateway(deps: GatewayDeps): GatewayServer {
       });
       jobs.markDone(job.id, result.parsedCount);
     } catch (error) {
-      jobs.markError(job.id, error instanceof Error ? error.message : String(error));
+      // Fronteira da LAN: mensagem sanitizada (caminhos/credenciais redigidos).
+      jobs.markError(job.id, redactMessage(error instanceof Error ? error.message : String(error)));
     }
   }
 
@@ -186,7 +200,7 @@ export function createGateway(deps: GatewayDeps): GatewayServer {
   v1.get(
     '/sources',
     ah(async (_req, res) => {
-      res.json({ items: deps.playlists.listSources() });
+      res.json({ items: deps.playlists.listSources().map(projectSource) });
     }),
   );
 

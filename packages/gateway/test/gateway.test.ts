@@ -55,8 +55,16 @@ http://stream.local/ok
 
 /** Opener controlável: atraso mutável para abrir a janela de 429 no teste. */
 let openerDelayMs = 0;
+/** Quando o location contém este marcador, o opener falha com mensagem suja. */
+let openerFailLocation: string | null = null;
 const opener: RemoteStreamOpener = {
-  async openRemoteStream(): Promise<{ body: AsyncIterable<Uint8Array>; totalBytes: number | undefined }> {
+  async openRemoteStream(
+    location: string,
+  ): Promise<{ body: AsyncIterable<Uint8Array>; totalBytes: number | undefined }> {
+    if (openerFailLocation !== null && location.includes(openerFailLocation)) {
+      // Mensagem "suja" de propósito: credencial na URL + caminho absoluto Windows.
+      throw new Error(`Falha ao baixar ${location} em C:\\dados\\x.m3u`);
+    }
     if (openerDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, openerDelayMs));
     const bytes = new TextEncoder().encode(SYNTHETIC_M3U);
     async function* body(): AsyncGenerator<Uint8Array> {
@@ -502,5 +510,60 @@ describe('fronteira de URLs (ADR-004 §2): file:// e caminhos absolutos nunca sa
       headers: { ...AUTH, 'Content-Type': 'application/json' },
       body: JSON.stringify({ favorite: false }),
     });
+  });
+});
+
+describe('sanitização LAN: location e mensagens (ADR-004 §2)', () => {
+  it('GET /sources redige location de fontes file e nunca vaza o caminho do disco', async () => {
+    const res = await get('/api/v1/sources');
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    const body = JSON.parse(text) as { items: PlaylistSource[] };
+    const local = body.items.find((source) => source.name === 'Local');
+    const locais = body.items.find((source) => source.name === 'Locais');
+    expect(local?.location).toBe('');
+    expect(locais?.location).toBe('');
+    // O caminho cru (e seu basename) nunca aparece na resposta.
+    expect(text).not.toContain(dir);
+    expect(text).not.toContain(dir.replace(/\\/g, '\\\\'));
+    expect(text).not.toContain('lib.m3u');
+    expect(text).not.toContain('local-paths.m3u');
+  });
+
+  it('GET /sources remove credenciais user:pass@ de URLs http(s)', async () => {
+    const source = playlists.addSource({
+      kind: 'url',
+      name: 'Com credenciais',
+      location: 'http://user:pass@example.com/cred.m3u',
+    });
+    const res = await get('/api/v1/sources');
+    const body = (await res.json()) as { items: PlaylistSource[] };
+    const found = body.items.find((item) => item.id === source.id);
+    expect(found?.location).toBe('http://example.com/cred.m3u');
+  });
+
+  it('job.error e lastError são sanitizados (caminhos → [caminho], credenciais removidas)', async () => {
+    openerFailLocation = 'boom.example';
+    const source = playlists.addSource({
+      kind: 'url',
+      name: 'Boom',
+      location: 'http://user:secret@boom.example/x.m3u',
+    });
+    const res = await get(`/api/v1/sources/${source.id}/sync`, { method: 'POST' });
+    expect(res.status).toBe(202);
+    const job = await waitForJob(((await res.json()) as SyncJobView).id);
+    openerFailLocation = null;
+
+    expect(job.state).toBe('error');
+    expect(job.error).toContain('[caminho]');
+    expect(job.error).toContain('http://boom.example/x.m3u');
+    expect(job.error).not.toContain('user:secret');
+    expect(job.error).not.toContain('C:\\dados');
+
+    const sources = (await (await get('/api/v1/sources')).json()) as { items: PlaylistSource[] };
+    const lastError = sources.items.find((item) => item.id === source.id)?.lastError;
+    expect(lastError).toContain('[caminho]');
+    expect(lastError).not.toContain('user:secret');
+    expect(lastError).not.toContain('C:\\dados');
   });
 });
