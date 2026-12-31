@@ -37,7 +37,9 @@ WORKDIR /app
 
 RUN addgroup -S gateway && adduser -S -G gateway gateway \
     && mkdir -p /data \
-    && chown -R gateway:gateway /app /data
+    && chown -R gateway:gateway /app /data \
+    # npm não é necessário em runtime — removido por superfície de ataque.
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 # Dependências de produção (express e transitivas).
 COPY --from=deps --chown=gateway:gateway /rt/node_modules ./node_modules
