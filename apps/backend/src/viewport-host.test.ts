@@ -18,6 +18,7 @@ const { MockBrowserWindow, created } = vi.hoisted(() => {
     hidden = 0;
     movedTop = 0;
     bounds: { x: number; y: number; width: number; height: number } | null = null;
+    resizableCalls: boolean[] = [];
     listeners = new Map<string, Array<(...args: unknown[]) => void>>();
     constructor(options: Record<string, unknown>) {
       this.options = options;
@@ -58,6 +59,9 @@ const { MockBrowserWindow, created } = vi.hoisted(() => {
     }
     moveTop(): void {
       this.movedTop += 1;
+    }
+    setResizable(resizable: boolean): void {
+      this.resizableCalls.push(resizable);
     }
     getContentBounds(): { x: number; y: number; width: number; height: number } {
       return { x: 100, y: 50, width: 1280, height: 720 };
@@ -117,6 +121,26 @@ describe('ElectronViewportHost', () => {
     // nasce visível (inativa) na posição da área de conteúdo da pai
     expect(win.shownInactive).toBe(1);
     expect(win.bounds).toEqual({ x: 100, y: 50, width: 640, height: 360 });
+  });
+
+  it('B6: nasce com os cinco flags de interação false e applyBounds mantém o toggle setResizable', () => {
+    const parent = new MockBrowserWindow({});
+    const host = new ElectronViewportHost(() => asParent(parent));
+    host.ensure();
+    const win = onlyChild();
+    // janela puramente controlada pela UI: sem borda de resize/move
+    expect(win.options['resizable']).toBe(false);
+    expect(win.options['movable']).toBe(false);
+    expect(win.options['minimizable']).toBe(false);
+    expect(win.options['maximizable']).toBe(false);
+    expect(win.options['fullscreenable']).toBe(false);
+    // applyBounds (setBounds da UI): bounds sincronizam sem erro e o
+    // toggle setResizable(true)→setBounds→setResizable(false) sempre fecha
+    // com resizable:false para o usuário
+    host.setBounds({ x: 10, y: 20, width: 640, height: 360, visible: true });
+    expect(win.bounds).toEqual({ x: 110, y: 70, width: 640, height: 360 });
+    // ensure() inicial (bounds default sobre a área de conteúdo) + setBounds
+    expect(win.resizableCalls).toEqual([true, false, true, false]);
   });
 
   it('ignore-mouse: a janela filha ignora mouse para que cliques cheguem à principal (Marco 5 E)', () => {

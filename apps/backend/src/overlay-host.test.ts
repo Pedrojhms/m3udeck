@@ -18,6 +18,7 @@ const { MockBrowserWindow, created } = vi.hoisted(() => {
     hidden = 0;
     movedTop = 0;
     bounds: { x: number; y: number; width: number; height: number } | null = null;
+    resizableCalls: boolean[] = [];
     listeners = new Map<string, Array<(...args: unknown[]) => void>>();
     constructor(options: Record<string, unknown>) {
       this.options = options;
@@ -72,6 +73,9 @@ const { MockBrowserWindow, created } = vi.hoisted(() => {
     }
     moveTop(): void {
       this.movedTop += 1;
+    }
+    setResizable(resizable: boolean): void {
+      this.resizableCalls.push(resizable);
     }
   }
   return { MockBrowserWindow, created };
@@ -156,6 +160,26 @@ describe('ElectronOverlayHost', () => {
     await flush();
     // viewport visível + mídia ativa → mostra após o load
     expect(overlay.shownInactive).toBe(1);
+  });
+
+  it('B6: nasce com os cinco flags de interação false e syncBounds mantém o toggle setResizable', () => {
+    const parent = new MockBrowserWindow({ x: 0, y: 0, width: 640, height: 360 });
+    const { host } = makeHost(parent);
+    host.applyStatus('playing');
+    const overlay = onlyOverlay();
+    // janela puramente espelho: usuário não arrasta nem redimensiona o HUD
+    expect(overlay.options['resizable']).toBe(false);
+    expect(overlay.options['movable']).toBe(false);
+    expect(overlay.options['minimizable']).toBe(false);
+    expect(overlay.options['maximizable']).toBe(false);
+    expect(overlay.options['fullscreenable']).toBe(false);
+    // syncBounds (move da viewport): bounds sincronizam sem erro e o
+    // toggle setResizable(true)→setBounds→setResizable(false) sempre fecha
+    // com resizable:false para o usuário
+    parent.bounds = { x: 50, y: 60, width: 800, height: 450 };
+    for (const listener of parent.listeners.get('move') ?? []) listener();
+    expect(overlay.bounds).toEqual({ x: 50, y: 60, width: 800, height: 450 });
+    expect(overlay.resizableCalls).toEqual([true, false]);
   });
 
   it('ensure sem viewport não cria janela', () => {
