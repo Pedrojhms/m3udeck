@@ -85,6 +85,18 @@ describe('feedback de buffer na UI (Marco 5, Ponto B-FE)', () => {
     expect(badge).not.toHaveTextContent('Bufferizando');
   });
 
+  it('status playing com bufferingPercent 100 mostra "Reproduzindo" — o mpv mantém cache em 100 (bug 5)', () => {
+    renderPanel(makeState({ status: 'playing', bufferingPercent: 100 }));
+    const badge = screen.getByTestId('player-status');
+    expect(badge).toHaveTextContent('Reproduzindo');
+    expect(badge).not.toHaveTextContent('Bufferizando');
+  });
+
+  it('canal AO VIVO não-seekable não mostra relógio no painel, mesmo com duração (bug 5)', () => {
+    renderPanel(makeState({ status: 'playing', seekable: false, durationSec: 7200 }));
+    expect(screen.queryByTestId('player-time')).not.toBeInTheDocument();
+  });
+
   it('faixa de buffer na seek: posição + bufferedAheadSec proporcionais à duração', () => {
     renderPanel(makeState({ positionSec: 600, durationSec: 3600, bufferedAheadSec: 300 }));
     const band = screen.getByTestId('seek-buffer-band');
@@ -237,6 +249,31 @@ describe('Overlay HUD sobre o vídeo (PLAYER-OVERLAY-FE)', () => {
     expect(muteSpy).toHaveBeenCalledWith(true);
   });
 
+  it('clique em <svg>/<path> interno dos controles não pausa nem alterna tela cheia (bug 3)', async () => {
+    const bridge = renderOverlay();
+    await play(bridge);
+    const pauseSpy = vi.spyOn(bridge.player, 'pause');
+    const resumeSpy = vi.spyOn(bridge.player, 'resume');
+    const cmdSpy = vi.spyOn(bridge.player, 'sendOverlayCommand');
+
+    // O alvo é o interior do ícone (SVGElement, não HTMLElement): antes da
+    // troca por `instanceof Element` + stopPropagation nas faixas, o clique
+    // vazava para a área transparente da raiz e pausava o vídeo.
+    for (const testid of ['overlay-seek-back-btn', 'overlay-seek-forward-btn', 'overlay-mute-toggle']) {
+      const svg = screen.getByTestId(testid).querySelector('svg');
+      expect(svg).not.toBeNull();
+      const target = svg!.querySelector('path') ?? svg!;
+      fireEvent.click(target);
+      fireEvent.doubleClick(target);
+    }
+    act(() => {
+      vi.advanceTimersByTime(300); // além do atraso de duplo clique da raiz.
+    });
+    expect(pauseSpy).not.toHaveBeenCalled();
+    expect(resumeSpy).not.toHaveBeenCalled();
+    expect(cmdSpy).not.toHaveBeenCalledWith('toggle-fullscreen');
+  });
+
   it('menu de faixas da overlay abre para CIMA sobre o vídeo (popover .tracks-menu-up)', async () => {
     const bridge = renderOverlay();
     await play(bridge);
@@ -275,6 +312,24 @@ describe('Overlay HUD sobre o vídeo (PLAYER-OVERLAY-FE)', () => {
     expect(screen.getByTestId('overlay-badge')).toHaveTextContent('Ao vivo');
   });
 
+  it('canal AO VIVO não-seekable não mostra relógio na overlay (bug 5)', async () => {
+    const bridge = createMockBridge({ engineAvailable: true, durationSec: null });
+    render(<OverlayApp bridge={bridge} />);
+    await act(async () => {
+      await bridge.player.play({
+        itemId: ITEM.id,
+        title: ITEM.title,
+        streamUrl: ITEM.streamUrl,
+        category: 'live',
+      });
+    });
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(screen.getByTestId('overlay-badge')).toHaveTextContent('Ao vivo');
+    expect(screen.queryByTestId('overlay-clock')).not.toBeInTheDocument();
+  });
+
   it('relógio posição/duração no grupo direito da barra', async () => {
     const bridge = renderOverlay();
     await play(bridge);
@@ -284,17 +339,25 @@ describe('Overlay HUD sobre o vídeo (PLAYER-OVERLAY-FE)', () => {
     expect(screen.getByTestId('overlay-clock')).toHaveTextContent('0:18 / 1:00:00');
   });
 
-  it('botão de sair da tela cheia envia exit-fullscreen à janela principal', async () => {
+  it('botão de sair da tela cheia: topo só com título + selo; único botão no rodapé (bug 2)', async () => {
     const bridge = renderOverlay();
     await play(bridge);
     await act(async () => {
       await bridge.player.setViewState?.({ theater: false, fullscreen: true });
     });
+    // O topo não renderiza mais o botão de sair — ele duplicava o do rodapé.
+    expect(screen.queryByTestId('overlay-exit-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('overlay-top')).toContainElement(screen.getByTestId('overlay-title'));
+    // O rodapé mantém o único botão de tela cheia, agora com ícone/label de sair.
+    const fsBtn = screen.getByTestId('overlay-fullscreen-btn');
+    expect(fsBtn).toHaveAttribute('aria-label', 'Sair da tela cheia');
+    expect(fsBtn).toBeEnabled();
+    // O botão de modo teatro fica oculto enquanto isFullscreen (padrão
+    // YouTube/Netflix: um único controle de tela cheia no canto inferior).
+    expect(screen.queryByTestId('overlay-theater-btn')).not.toBeInTheDocument();
     const spy = vi.spyOn(bridge.player, 'sendOverlayCommand');
-    const exitBtn = screen.getByTestId('overlay-exit-btn');
-    expect(exitBtn).toBeEnabled();
-    fireEvent.click(exitBtn);
-    expect(spy).toHaveBeenCalledWith('exit-fullscreen');
+    fireEvent.click(fsBtn);
+    expect(spy).toHaveBeenCalledWith('toggle-fullscreen');
   });
 
   it('faixa de buffer na seek da overlay (posição + bufferedAheadSec)', async () => {
@@ -366,7 +429,7 @@ describe('Overlay HUD sobre o vídeo (PLAYER-OVERLAY-FE)', () => {
     expect(screen.getByTestId('overlay-root')).not.toHaveClass('overlay-hud-hidden');
   });
 
-  it('mouse parado sobre o topo (título/botão de sair) segura o HUD', async () => {
+  it('mouse parado sobre o topo (título/selo) segura o HUD', async () => {
     const bridge = renderOverlay();
     await play(bridge);
     fireEvent.mouseEnter(screen.getByTestId('overlay-top'));

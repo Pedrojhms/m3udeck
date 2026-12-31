@@ -4,7 +4,6 @@ import { usePlayerState } from '../hooks/usePlayerState.js';
 import { usePlayerViewState } from '../hooks/usePlayerViewState.js';
 import { usePlayerShortcuts } from '../hooks/usePlayerShortcuts.js';
 import { PlayerControlsBar } from './PlayerControlsBar.js';
-import { FullscreenExitIcon } from './icons.js';
 
 // Janela Overlay HUD (PLAYER-OVERLAY-FE): view `?view=overlay` servida pelo
 // MESMO bundle da janela principal (o Main cria a janela com fundo
@@ -52,8 +51,8 @@ export function OverlayApp({ bridge }: OverlayAppProps) {
   // reproduzindo; segure por mouse sobre controles, popover aberto ou pausa.
   const [hudVisible, setHudVisible] = useState(true);
   const [interaction, setInteraction] = useState(false);
-  // Mouse parado sobre qualquer faixa do HUD (topo ou base — seek, título,
-  // botão de sair inclusos): segura o HUD visível mesmo sem movimento (B7).
+  // Mouse parado sobre qualquer faixa do HUD (topo ou base — seek, título e
+  // controles inclusos): segura o HUD visível mesmo sem movimento (B7).
   const [hudHover, setHudHover] = useState(false);
   // Arraste do seek: o thumb segue o ponteiro durante o arraste e o commit
   // (seek absoluto) só acontece em pointerup/keyup/blur — sem estado de drag
@@ -113,9 +112,12 @@ export function OverlayApp({ bridge }: OverlayAppProps) {
   // Cliques nos controles (bars) não disparam nada — a área transparente é a
   // única superfície de clique. Com mídia encerrada/idle não há requisição de
   // play na janela Overlay (ela não conhece o item) — o clique não faz nada.
+  // `instanceof Element` (e não HTMLElement): os ícones são SVGElement, que não
+  // é HTMLElement — checar só HTMLElement deixava o clique no interior do <svg>
+  // passar por clique na área transparente e pausar o vídeo (bug 3).
   const clickTimer = useRef<number | null>(null);
   const isOnControls = (target: EventTarget | null) =>
-    target instanceof HTMLElement && target.closest('[data-hud-controls]') !== null;
+    target instanceof Element && target.closest('[data-hud-controls]') !== null;
 
   const onRootClick = (event: MouseEvent) => {
     if (isOnControls(event.target)) return;
@@ -184,12 +186,19 @@ export function OverlayApp({ bridge }: OverlayAppProps) {
     >
       {showBars && (
         <>
+          {/* Cabeçalho só com título + selo de estado: o único botão de tela
+              cheia vive no rodapé (padrão YouTube/Netflix) — o antigo
+              `overlay-exit-btn` duplicava o mesmo ícone no topo (bug 2).
+              stopPropagation em clique/duplo clique: a área transparente da
+              raiz nunca interpreta clique dentro das faixas do HUD (bug 3). */}
           <header
             className="overlay-top"
             data-hud-controls
             data-testid="overlay-top"
             onMouseEnter={() => setHudHover(true)}
             onMouseLeave={() => setHudHover(false)}
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
           >
             <div className="overlay-title-group">
               <h1 className="overlay-title" data-testid="overlay-title">
@@ -201,20 +210,6 @@ export function OverlayApp({ bridge }: OverlayAppProps) {
                 </span>
               )}
             </div>
-            {viewState.fullscreen && (
-              <button
-                type="button"
-                className="icon-btn overlay-exit-btn"
-                data-testid="overlay-exit-btn"
-                onClick={() => {
-                  void bridge.player.sendOverlayCommand?.('exit-fullscreen');
-                }}
-                aria-label="Sair da tela cheia"
-                title="Sair da tela cheia (Esc)"
-              >
-                <FullscreenExitIcon />
-              </button>
-            )}
           </header>
 
           <footer
@@ -223,6 +218,8 @@ export function OverlayApp({ bridge }: OverlayAppProps) {
             data-testid="overlay-bottom"
             onMouseEnter={() => setHudHover(true)}
             onMouseLeave={() => setHudHover(false)}
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
           >
             {canSeek && (
               <div className="overlay-seek-row" data-testid="overlay-seek">

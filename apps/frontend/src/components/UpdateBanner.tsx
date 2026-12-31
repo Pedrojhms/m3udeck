@@ -16,8 +16,16 @@ import { useUpdate } from '../hooks/useUpdate.js';
  * imediato.
  */
 export function UpdateBanner({ bridge }: { bridge: IptvBridgeApi }) {
-  const { result, status, progressPercent, errorDismissed, install, openReleasePage, dismissError } =
-    useUpdate(bridge);
+  const {
+    result,
+    status,
+    progressPercent,
+    installError,
+    errorDismissed,
+    install,
+    openReleasePage,
+    dismissError,
+  } = useUpdate(bridge);
 
   if (result != null && result.updateAvailable) {
     const percent = progressPercent ?? 0;
@@ -35,7 +43,10 @@ export function UpdateBanner({ bridge }: { bridge: IptvBridgeApi }) {
         {status === 'error' ? (
           <div className="update-banner-actions" data-testid="update-install-error-zone">
             <span className="update-banner-error" data-testid="update-install-error" role="alert">
-              {result.error ?? 'Falha ao instalar a atualização.'}
+              {/* Motivo real: o `error` do último snapshot quando existe; senão o
+                  motivo capturado da rejeição de `install()` (sem `event.result`
+                  prévio). O genérico só aparece quando não há nenhum dos dois. */}
+              {result.error ?? installError ?? 'Falha ao instalar a atualização.'}
             </span>
             <button
               type="button"
