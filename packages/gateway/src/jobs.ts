@@ -21,7 +21,12 @@ export interface SyncJobView {
   sourceId: string;
   state: SyncJobState;
   progress: number | null;
-  itemCount: number | null;
+  /**
+   * Contagem de itens ao concluir. Ausente (não null) enquanto o job não
+   * termina — o snapshot congelado declara `itemCount: integer` opcional,
+   * sem null (drift detectado pelo harness de contrato M7-09).
+   */
+  itemCount?: number;
   error: string | null;
 }
 
@@ -31,7 +36,7 @@ export function jobView(job: SyncJob): SyncJobView {
     sourceId: job.sourceId,
     state: job.state,
     progress: job.progress,
-    itemCount: job.itemCount,
+    ...(job.itemCount !== null ? { itemCount: job.itemCount } : {}),
     error: job.error,
   };
 }

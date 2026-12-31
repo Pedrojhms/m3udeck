@@ -69,13 +69,18 @@ describe('SyncJobManager eviction (não descarta jobs running)', () => {
     const manager = new SyncJobManager();
     const job = manager.create('src', 3);
     manager.markRunning(job.id);
-    expect(jobView(manager.get(job.id)!)).toEqual({
+    // Snapshot congelado: itemCount é integer opcional — ausente (não null)
+    // enquanto o job não conclui (drift corrigido no M7-09).
+    const view = jobView(manager.get(job.id)!);
+    expect(view).toEqual({
       id: job.id,
       sourceId: 'src',
       state: 'running',
       progress: null,
-      itemCount: null,
       error: null,
     });
+    expect(view).not.toHaveProperty('itemCount');
+    manager.markDone(job.id, 3);
+    expect(jobView(manager.get(job.id)!).itemCount).toBe(3);
   });
 });
