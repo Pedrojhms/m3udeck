@@ -7,10 +7,12 @@ import type { PlayerState, PlayerViewportBounds } from '@m3udeck/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   INVALID_BINARY_MESSAGE,
+  LIVE_STREAM_LAVF_O,
   MISSING_BINARY_MESSAGE,
   MpvPlayerEngine,
   sanitizeLogText,
   summarizeLogReason,
+  VOD_STREAM_LAVF_O,
   type IPlayerEngine,
 } from './player-engine.js';
 import type { IpcClient, IpcEvent } from './mpv-ipc.js';
@@ -1234,6 +1236,72 @@ describe('MpvPlayerEngine', () => {
     // posição ao vivo não polui o histórico: troca de item não grava nada
     await harness.engine.play({ itemId: 'movie-1', title: 'Filme', streamUrl: 'https://a.b/m.ts' });
     expect(harness.store.loadHistory()['live-1']).toBeUndefined();
+  });
+
+  // ------------------------------------------------------------------
+  // Hotfix v0.3.1 — bug 4: streams .ts ao vivo (libcurl x lavf)
+  // ------------------------------------------------------------------
+
+  it('bug 4: spawn desliga libcurl e cada loadfile recebe stream-lavf-o por categoria', async () => {
+    const harness = await makeHarness();
+    await harness.engine.play({ itemId: 'a', title: 'A', streamUrl: 'https://a.b/a.ts' });
+    const { args } = harness.playerProcesses[0]!;
+    // libcurl desligado: o HTTP vai pelo FFmpeg/lavf, que honra reconnect
+    expect(args).toContain('--curl-enabled=no');
+    // VOD: reconexão lavf SEM reconnect_at_eof (eof é fim real da mídia)
+    expect(lastServer(harness).commands).toContainEqual([
+      'set_property',
+      'stream-lavf-o',
+      VOD_STREAM_LAVF_O,
+    ]);
+    expect(VOD_STREAM_LAVF_O).not.toContain('reconnect_at_eof');
+
+    const live = await makeHarness();
+    await live.engine.play({
+      itemId: 'l',
+      title: 'L',
+      streamUrl: 'https://a.b/l.ts',
+      category: 'live',
+    });
+    // live: reconnect_at_eof=1 presente (o servidor encerra o .ts em ~45 s)
+    expect(lastServer(live).commands).toContainEqual([
+      'set_property',
+      'stream-lavf-o',
+      LIVE_STREAM_LAVF_O,
+    ]);
+    expect(LIVE_STREAM_LAVF_O).toContain('reconnect_at_eof=1');
+    // reconnect_at_eof pertence SÓ ao live: nenhum loadfile de VOD o recebe
+    expect(
+      lastServer(harness)
+        .commands.filter(
+          (command) => command[0] === 'set_property' && command[1] === 'stream-lavf-o',
+        )
+        .every((command) => !String(command[2]).includes('reconnect_at_eof')),
+    ).toBe(true);
+  });
+
+  it('bug 4: ao vivo ignora duration do demuxer — durationSec fica null', async () => {
+    const harness = await makeHarness();
+    await harness.engine.play({
+      itemId: 'l',
+      title: 'L',
+      streamUrl: 'https://a.b/l.ts',
+      category: 'live',
+    });
+    const server = lastServer(harness);
+    server.duration = 70; // duração falsa do cache do .ts (1:10 no buffer)
+    server.pushEvent({ event: 'file-loaded' });
+    await waitFor(() => harness.engine.getState().status === 'playing');
+    server.pushEvent({ event: 'property-change', name: 'duration', data: 70 });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(harness.engine.getState().durationSec).toBeNull();
+
+    // controle: em VOD a mesma duração do demuxer é aceita
+    await harness.engine.play({ itemId: 'm', title: 'M', streamUrl: 'https://a.b/m.ts' });
+    const movieServer = lastServer(harness);
+    movieServer.duration = 300;
+    movieServer.pushEvent({ event: 'file-loaded' });
+    await waitFor(() => harness.engine.getState().durationSec === 300);
   });
 
   // ------------------------------------------------------------ rodada 6 (t_62906c2a)

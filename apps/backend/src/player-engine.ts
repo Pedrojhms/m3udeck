@@ -60,6 +60,12 @@ const RESILIENT_ARGS: readonly string[] = [
   // `probesize` não é mais opção de topo no 0.42 dev ("option not found",
   // spawn morto com exit 1 e stderr vazio): a forma viva é a do demuxer lavf.
   '--demuxer-lavf-probesize=50000000',
+  // bug 4: o mpv 0.42 bundled ativa --curl-enabled=yes por padrão e abre
+  // streams HTTP via libcurl, IGNORANDO --stream-lavf-o=reconnect=... — o
+  // servidor encerra o .ts com EOF limpo (~45 s), o libcurl não reconecta,
+  // o buffer seca e cai em end-file ("Reconectando..." em loop). Desligado,
+  // o HTTP passa pelo FFmpeg/lavf, que honra as opções de reconexão.
+  '--curl-enabled=no',
   '--network-timeout=10',
   '--cache=yes',
   '--cache-pause=yes',
@@ -70,6 +76,20 @@ const RESILIENT_ARGS: readonly string[] = [
   '--demuxer-readahead-secs=60',
   '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=4,analyzeduration=10000000',
 ];
+
+/**
+ * Opções lavf aplicadas via `set_property stream-lavf-o` antes de cada
+ * `loadfile` em play() (bug 4) — a flag estática do spawn é só a linha de
+ * base; por item a opção certa é esta:
+ * - `live`: reconecta inclusive em EOF limpo (o servidor encerra o .ts após
+ *   ~45 s; sem `reconnect_at_eof` o buffer seca e cai em end-file);
+ * - VOD (`movie`/`series`): mesma string SEM `reconnect_at_eof=1` — em VOD
+ *   o eof é fim real da mídia, não queda de transmissão.
+ */
+export const LIVE_STREAM_LAVF_O =
+  'reconnect=1,reconnect_streamed=1,reconnect_at_eof=1,reconnect_on_network_error=1,reconnect_delay_max=4,analyzeduration=10000000';
+export const VOD_STREAM_LAVF_O =
+  'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=4,analyzeduration=10000000';
 
 /**
  * Mascara URLs, credenciais, caminhos absolutos e tokens longos antes de
@@ -806,6 +826,10 @@ export class MpvPlayerEngine implements IPlayerEngine {
         return;
       }
       if (name === 'duration' && typeof data === 'number') {
+        // bug 4: em ao vivo o demuxer reporta a duração do cache do .ts
+        // (~45 s → 1:10 no buffer), não a duração real — durationSec fica
+        // null e a UI não mostra uma barra de progresso falsa.
+        if (this.currentCategory === 'live') return;
         this.state.durationSec = data;
         this.emit();
         return;
@@ -965,15 +989,19 @@ export class MpvPlayerEngine implements IPlayerEngine {
     } catch {
       // melhor esforço: UI segue sem trilhas
     }
-    try {
-      const durationReply = await running.client.send(['get_property', 'duration']);
-      if (!stillCurrent()) return;
-      if (typeof durationReply.data === 'number') {
-        this.state.durationSec = durationReply.data;
-        this.emit();
+    // bug 4: em ao vivo o get_property duration devolve a duração do cache
+    // do .ts (~45 s), não a duração real — durationSec permanece null.
+    if (this.currentCategory !== 'live') {
+      try {
+        const durationReply = await running.client.send(['get_property', 'duration']);
+        if (!stillCurrent()) return;
+        if (typeof durationReply.data === 'number') {
+          this.state.durationSec = durationReply.data;
+          this.emit();
+        }
+      } catch {
+        // melhor esforço
       }
-    } catch {
-      // melhor esforço
     }
     try {
       const seekableReply = await running.client.send(['get_property', 'seekable']);
@@ -1230,6 +1258,18 @@ export class MpvPlayerEngine implements IPlayerEngine {
     this.intentionalStop = false;
     this.emit();
     const proc = await this.ensureProcess(headers); // falha já emitida como 'error'
+    // bug 4: opções lavf de reconexão por categoria ANTES de cada loadfile —
+    // com --curl-enabled=no o HTTP passa pelo FFmpeg/lavf, que só honra
+    // reconnect quando a opção está no stream atual (a flag estática do spawn
+    // é a linha de base; aqui o valor certo por item sobrepõe). Falha do
+    // set_property é não fatal: o loadfile segue com a linha de base.
+    await proc.client
+      .send([
+        'set_property',
+        'stream-lavf-o',
+        category === 'live' ? LIVE_STREAM_LAVF_O : VOD_STREAM_LAVF_O,
+      ])
+      .catch(() => undefined);
     // Forma de array: o build mpv bundled (0.42 dev) rejeita comandos
     // estruturados {name:...} com "invalid parameter" (descoberto no E2E M3).
     // Retomada (start > 0): options na forma posicional do loadfile —
