@@ -68,6 +68,27 @@ export interface UpdateServiceDeps {
 
 const nodeRequire = createRequire(import.meta.url);
 
+/**
+ * Resolve `autoUpdater` do pacote electron-updater INSTALADO (bug 1).
+ * Em ESM ("type": "module") `await import('electron-updater')` retorna o
+ * namespace com `autoUpdater === undefined`: o módulo CJS expõe o objeto
+ * apenas via getter em `mod.default.autoUpdater`. `nodeRequire` lê o CJS
+ * direto e o fallback cobre as duas formas de exposição; a validação
+ * explícita garante que uma falha de carregamento vire uma mensagem real
+ * no UpdateBanner em vez de um TypeError opaco no install().
+ */
+export function loadAutoUpdater(): UpdateDownloader {
+  const mod = nodeRequire('electron-updater') as {
+    autoUpdater?: UpdateDownloader;
+    default?: { autoUpdater?: UpdateDownloader };
+  };
+  const autoUpdater = mod.default?.autoUpdater ?? mod.autoUpdater;
+  if (autoUpdater === undefined) {
+    throw new Error('electron-updater carregado mas autoUpdater ausente');
+  }
+  return autoUpdater;
+}
+
 /** Versão corrente do app: Electron quando disponível, senão fallback dev. */
 function detectAppVersion(): string {
   try {
@@ -263,8 +284,16 @@ export class UpdateService {
 
   private async runInstall(): Promise<void> {
     if (this.state.status === 'downloaded') {
-      const downloader = await this.resolveDownloader();
-      downloader.quitAndInstall(false, true);
+      // bug 1: resolução do downloader DENTRO do try/catch — qualquer falha
+      // (pacote ausente, autoUpdater indefinido) vira failInstall com a
+      // mensagem real para o UpdateBanner, não um TypeError opaco.
+      try {
+        const downloader = await this.resolveDownloader();
+        downloader.quitAndInstall(false, true);
+      } catch (error) {
+        this.failInstall(error);
+        throw error;
+      }
       return;
     }
     // Retry: após um erro o install pode reiniciar enquanto a atualização
@@ -275,10 +304,12 @@ export class UpdateService {
     if (!canInstall) {
       throw new Error('nenhuma atualização disponível para instalar');
     }
-    const downloader = await this.resolveDownloader();
     this.state = { ...this.state, status: 'downloading', error: null };
     this.emit({ status: 'downloading', progressPercent: 0, result: null });
     try {
+      // bug 1: resolveDownloader também dentro do try/catch — falha de
+      // carregamento do electron-updater emite failInstall(error).
+      const downloader = await this.resolveDownloader();
       // electron-updater real rejeita downloadUpdate() sem checkForUpdates()
       // prévio ("Please check update first") — a checagem inicial do serviço
       // usa fetch na GitHub API e não toca o updater.
@@ -318,9 +349,9 @@ export class UpdateService {
     if (this.deps.downloader !== undefined) {
       this.downloader = this.deps.downloader;
     } else {
-      const { autoUpdater } = await import('electron-updater');
-      autoUpdater.autoDownload = false;
-      this.downloader = autoUpdater as unknown as UpdateDownloader;
+      // bug 1: em ESM o import dinâmico devolve namespace sem autoUpdater;
+      // nodeRequire lê o CJS instalado diretamente.
+      this.downloader = loadAutoUpdater();
     }
     this.downloader.autoDownload = false;
     // Listeners registrados uma única vez na criação: registrar a cada

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createRequire } from 'node:module';
 import type { BrowserWindow } from 'electron';
 import type { UpdateCheckResult, UpdateStateChangedEvent } from '@m3udeck/contracts';
 import type { CatalogService, PlaylistService } from '@m3udeck/core';
@@ -7,6 +8,7 @@ import {
   compareVersions,
   detectUpdateMode,
   isAllowedReleaseUrl,
+  loadAutoUpdater,
   UpdateService,
   type UpdateDownloader,
 } from './update.js';
@@ -156,6 +158,50 @@ describe('compareVersions / isAllowedReleaseUrl', () => {
     expect(isAllowedReleaseUrl('https://github.com/Pedrojhms/m3udeck/releases')).toBe(true);
     expect(isAllowedReleaseUrl('https://evil.com/github.com/Pedrojhms/m3udeck/releases')).toBe(false);
     expect(isAllowedReleaseUrl('http://github.com/Pedrojhms/m3udeck/releases')).toBe(false);
+  });
+});
+
+describe('loadAutoUpdater — regressão ESM/NSIS (bug 1)', () => {
+  it('carrega o autoUpdater REAL do pacote electron-updater instalado em ESM', () => {
+    // Em ESM ("type": "module") o import dinâmico do CJS devolve namespace
+    // sem autoUpdater; o serviço resolve via nodeRequire. Este teste prova o
+    // carregamento real do pacote instalado — sem mock do próprio pacote.
+    // O electron-updater constrói o NsisUpdater lendo require('electron').app
+    // no load; fora do runtime Electron o pacote 'electron' resolve para uma
+    // string (caminho do binário), então injetamos um stub de app no cache do
+    // require antes de carregar e o removemos depois.
+    const req = createRequire(import.meta.url);
+    const electronPath = req.resolve('electron');
+    const stub = {
+      id: electronPath,
+      filename: electronPath,
+      loaded: true,
+      exports: {
+        app: {
+          getVersion: () => '0.3.0',
+          getName: () => 'm3u-deck',
+          isPackaged: false,
+          getAppPath: () => 'C:\\App',
+          getPath: () => 'C:\\Data',
+          whenReady: () => Promise.resolve(),
+          on: () => undefined,
+          once: () => undefined,
+          quit: () => undefined,
+          relaunch: () => undefined,
+        },
+      },
+    };
+    req.cache[electronPath] = stub as never;
+    try {
+      const autoUpdater = loadAutoUpdater();
+      expect(autoUpdater).toBeDefined();
+      expect(typeof autoUpdater.checkForUpdates).toBe('function');
+      expect(typeof autoUpdater.downloadUpdate).toBe('function');
+      expect(typeof autoUpdater.quitAndInstall).toBe('function');
+      expect(typeof autoUpdater.on).toBe('function');
+    } finally {
+      delete req.cache[electronPath];
+    }
   });
 });
 
