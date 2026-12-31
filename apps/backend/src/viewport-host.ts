@@ -48,6 +48,14 @@ export class ElectronViewportHost implements ViewportHost {
         // vivo em Electron 45 + mpv 0.42 + RTX 5070).
         transparent: true,
         hasShadow: false,
+        // B6 (hotfix v0.3.1): janela puramente controlada pela UI — sem
+        // borda de resize invisível (Windows) que permita puxar a viewport
+        // separadamente do vídeo; bounds só mudam por IPC/eventos da pai.
+        resizable: false,
+        movable: false,
+        minimizable: false,
+        maximizable: false,
+        fullscreenable: false,
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
       });
       this.win.on('closed', () => {
@@ -71,7 +79,7 @@ export class ElectronViewportHost implements ViewportHost {
         const parent = this.getParent();
         const origin =
           parent !== null && !parent.isDestroyed() ? parent.getContentBounds() : { x: 0, y: 0 };
-        this.win.setBounds({
+        this.setBoundsSafely({
           x: origin.x,
           y: origin.y,
           width: 640,
@@ -143,7 +151,7 @@ export class ElectronViewportHost implements ViewportHost {
     const parent = this.getParent();
     const origin =
       parent !== null && !parent.isDestroyed() ? parent.getContentBounds() : { x: 0, y: 0 };
-    this.win.setBounds({
+    this.setBoundsSafely({
       x: origin.x + Math.round(bounds.x),
       y: origin.y + Math.round(bounds.y),
       width: Math.max(0, Math.round(bounds.width)),
@@ -153,6 +161,24 @@ export class ElectronViewportHost implements ViewportHost {
       this.win.showInactive();
     } else {
       this.win.hide();
+    }
+  }
+
+  /**
+   * Pegadinha do Electron no Windows (DPI != 100%): setBounds numa janela
+   * `resizable: false` pode ser ignorado pelo sistema e a janela não
+   * redimensiona. Abre a janela para resize, aplica os bounds e fecha de
+   * novo em try/finally — para o usuário o window permanece
+   * `resizable: false` o tempo todo.
+   */
+  private setBoundsSafely(bounds: { x: number; y: number; width: number; height: number }): void {
+    const win = this.win;
+    if (win === null || win.isDestroyed()) return;
+    win.setResizable(true);
+    try {
+      win.setBounds(bounds);
+    } finally {
+      win.setResizable(false);
     }
   }
 

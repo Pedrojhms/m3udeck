@@ -102,6 +102,16 @@ export class ElectronOverlayHost implements OverlayHost {
       transparent: true,
       hasShadow: false,
       skipTaskbar: true,
+      // B6 (hotfix v0.3.1): janela puramente espelho — o usuário não pode
+      // arrastar nem redimensionar o HUD separadamente do vídeo. No Windows
+      // o default resizable:true cria uma borda invisível que permite
+      // puxar a Overlay fora dos bounds da viewport (janela, Modo Teatro,
+      // Tela Cheia).
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
       // focável: cliques no HUD dão foco à janela e os atalhos
       // (Espaço/F/M/←/→/↑/↓/T/Esc) chegam à view Overlay.
       focusable: true,
@@ -241,6 +251,25 @@ export class ElectronOverlayHost implements OverlayHost {
     const parent = this.deps.getParent();
     if (win === null || win.isDestroyed()) return;
     if (parent === null || parent.isDestroyed()) return;
-    win.setBounds(parent.getBounds());
+    this.setBoundsSafely(win, parent.getBounds());
+  }
+
+  /**
+   * Pegadinha do Electron no Windows (DPI != 100%): setBounds numa janela
+   * `resizable: false` pode ser ignorado pelo sistema e a janela não
+   * redimensiona. Abre a janela para resize, aplica os bounds e fecha de
+   * novo em try/finally — para o usuário o window permanece
+   * `resizable: false` o tempo todo.
+   */
+  private setBoundsSafely(
+    win: BrowserWindow,
+    bounds: { x: number; y: number; width: number; height: number },
+  ): void {
+    win.setResizable(true);
+    try {
+      win.setBounds(bounds);
+    } finally {
+      win.setResizable(false);
+    }
   }
 }
