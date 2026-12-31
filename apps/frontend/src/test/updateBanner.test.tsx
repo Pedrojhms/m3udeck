@@ -110,6 +110,42 @@ describe('aviso in-app de atualização (M4)', () => {
     expect(openSpy).toHaveBeenCalledOnce();
   });
 
+  it('falha de install() sem event.result prévio exibe o motivo real no banner', async () => {
+    useBridge({ updateAvailable: true });
+    const bridge = window.iptvApi!;
+    // install() rejeita sem emitir evento com result: o motivo real da Promise
+    // deve chegar ao banner em vez de sumir atrás do texto genérico (bug 1-FE).
+    vi.spyOn(bridge.update, 'install').mockRejectedValue(new Error('Download truncado no meio.'));
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByTestId('update-banner');
+    await user.click(screen.getByTestId('update-install'));
+
+    const error = await screen.findByTestId('update-install-error');
+    expect(error).toHaveTextContent('Download truncado no meio.');
+    expect(error).not.toHaveTextContent('Falha ao instalar a atualização.');
+  });
+
+  it('tentativa de install() seguinte limpa o motivo anterior', async () => {
+    useBridge({ updateAvailable: true });
+    const bridge = window.iptvApi!;
+    vi.spyOn(bridge.update, 'install').mockRejectedValueOnce(new Error('Primeira falha.'));
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByTestId('update-banner');
+    const installBtn = screen.getByTestId('update-install');
+    await user.click(installBtn);
+    expect(await screen.findByTestId('update-install-error')).toHaveTextContent('Primeira falha.');
+
+    // Segunda tentativa: o spy volta ao comportamento original do mock (sucesso
+    // com progresso) — o motivo capturado da primeira falha não pode sobreviver.
+    await user.click(screen.getByTestId('update-retry'));
+    await screen.findByTestId('update-downloaded');
+    expect(screen.queryByTestId('update-install-error')).not.toBeInTheDocument();
+  });
+
   it('estado downloaded oferece o botão explícito Reiniciar e instalar', async () => {
     useBridge({ updateAvailable: true });
     const bridge = window.iptvApi!;

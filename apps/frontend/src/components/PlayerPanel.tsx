@@ -326,13 +326,15 @@ export function PlayerPanel({
   // e um VOD não deve piscar o selo com seekable falso momentâneo.
   const showLiveBadge =
     !seekEnabled && (status === 'playing' || status === 'paused' || status === 'buffering');
-  // Relógio oculto sem mídia ativa (idle/missing_binary/error) e em live sem
-  // duração (!seekEnabled): "0:00" parado não é informação útil.
+  // Relógio oculto sem mídia ativa (idle/missing_binary/error) e em canal
+  // não-seekable (!seekEnabled — AO VIVO sem DVR): "0:00" parado não é
+  // informação útil. Duração sozinha não basta: live com duração reportada
+  // mas sem seek também não tem relógio (bug 5).
   const showClock =
     status !== 'idle' &&
     status !== 'missing_binary' &&
     status !== 'error' &&
-    (seekEnabled || state?.durationSec != null);
+    seekEnabled;
   // Tela cheia só com mídia ativa: sem nada tocando não há o que ampliar.
   const canFullscreen = mediaActive && status !== 'error' && status !== 'ended';
   // PLAYER-OVERLAY-FE: no Modo Teatro e na Tela Cheia a janela Overlay cobre o
@@ -344,17 +346,19 @@ export function PlayerPanel({
   // nenhum controle (B4/B4-R2). Os blocos de erro/reconexão permanecem
   // visíveis (não são controles).
   const controlsHidden = (theater || isFullscreen) && !viewportEmpty;
-  // Feedback de pré/re-buffer (Marco 5, Ponto B): o selo mostra o percentual
-  // sempre que bufferingPercent estiver presente e > 0, independente do
-  // status — pré-buffer em 'loading' também mostra o número (decisão do
-  // tech-lead na revisão rodada 1).
+  // Feedback de pré/re-buffer (Marco 5, Ponto B): o selo só mostra o percentual
+  // quando o estado é de buffer/carregamento — em 'playing' o mpv mantém
+  // cache-buffering-state=100 o tempo todo e o selo ficaria preso em
+  // "Bufferizando… 100%" para sempre (bug 5).
   const bufferingPercent = state?.bufferingPercent ?? null;
   // Mídia pausada prioriza o selo "Pausado" sobre "Bufferizando… 100%"
   // (FE-PLAYER-ICONS): com a mídia parada, o usuário precisa saber disso.
   const statusText =
     status === 'paused'
       ? STATUS_LABELS.paused
-      : bufferingPercent != null && bufferingPercent > 0
+      : (status === 'buffering' || status === 'loading') &&
+          bufferingPercent != null &&
+          bufferingPercent > 0
         ? `Bufferizando… ${Math.round(bufferingPercent)}%`
         : STATUS_LABELS[status];
   // Faixa do trecho já pré-carregado na barra de seek (posição + bufferedAheadSec).

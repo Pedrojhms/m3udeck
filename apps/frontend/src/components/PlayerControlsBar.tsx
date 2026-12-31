@@ -203,14 +203,17 @@ export function PlayerControlsBar({
   const stopDisabled = status === 'idle' || missingBinary;
   const volumeShown = volumeDrag ?? volume;
 
-  // Relógio do overlay: oculto sem mídia ativa ou em live sem duração.
+  // Relógio do overlay: oculto sem mídia ativa e em canal não-seekable
+  // (!seekable — AO VIVO sem DVR): "0:00" parado não é informação útil
+  // (bug 5). Duração sozinha não basta: live com duração reportada mas sem
+  // seek também não tem relógio.
   const clockVisible =
     overlay &&
     showClock &&
     status !== 'idle' &&
     status !== 'missing_binary' &&
     status !== 'error' &&
-    ((state?.seekable ?? false) || state?.durationSec != null);
+    (state?.seekable ?? false);
 
   const selectTrack = (type: MediaTrackType, id: number | null) => {
     setTracksOpen(false);
@@ -439,17 +442,22 @@ export function PlayerControlsBar({
             )}
           </span>
         )}
-        <button
-          type="button"
-          className="theater-btn icon-btn"
-          data-testid={`${p}theater-btn`}
-          onClick={onToggleTheater}
-          aria-pressed={theater}
-          aria-label={theater ? 'Reduzir modo teatro' : 'Ativar modo teatro'}
-          title="Modo teatro (T)"
-        >
-          {theater ? <TheaterCollapseIcon /> : <TheaterExpandIcon />}
-        </button>
+        {/* Em tela cheia só existe UM botão de tela cheia (o deste grupo, com o
+            ícone de sair) — o botão de modo teatro fica oculto para não
+            duplicar o comando no rodapé (bug 2, padrão YouTube/Netflix). */}
+        {!isFullscreen && (
+          <button
+            type="button"
+            className="theater-btn icon-btn"
+            data-testid={`${p}theater-btn`}
+            onClick={onToggleTheater}
+            aria-pressed={theater}
+            aria-label={theater ? 'Reduzir modo teatro' : 'Ativar modo teatro'}
+            title="Modo teatro (T)"
+          >
+            {theater ? <TheaterCollapseIcon /> : <TheaterExpandIcon />}
+          </button>
+        )}
         <button
           type="button"
           className="icon-btn"

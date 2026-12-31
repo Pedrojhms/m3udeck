@@ -11,6 +11,12 @@ export interface UpdateState {
   status: UpdateStatus;
   /** Progresso de download (0-100) durante `'downloading'`; `null` fora disso. */
   progressPercent: number | null;
+  /**
+   * Motivo real da última falha de `install()` capturado da rejeição da
+   * Promise — usado quando não há `event.result` prévio com `error` preenchido
+   * (o banner então exibe este motivo em vez de uma mensagem genérica).
+   */
+  installError: string | null;
   /** Aviso de erro já dispensado pelo usuário. */
   errorDismissed: boolean;
   install: () => void;
@@ -26,6 +32,7 @@ export function useUpdate(bridge: IptvBridgeApi): UpdateState {
   const [result, setResult] = useState<UpdateCheckResult | null>(null);
   const [status, setStatus] = useState<UpdateStatus>('idle');
   const [progressPercent, setProgressPercent] = useState<number | null>(null);
+  const [installError, setInstallError] = useState<string | null>(null);
   const [errorDismissed, setErrorDismissed] = useState(false);
 
   useEffect(() => {
@@ -36,6 +43,9 @@ export function useUpdate(bridge: IptvBridgeApi): UpdateState {
       setStatus(event.status);
       setProgressPercent(event.progressPercent);
       if (event.result != null) setResult(event.result);
+      // Um evento fora de 'error' supera a falha anterior: o motivo capturado
+      // da rejeição não pode sobreviver à tentativa seguinte.
+      if (event.status !== 'error') setInstallError(null);
     });
 
     bridge.update
@@ -56,7 +66,16 @@ export function useUpdate(bridge: IptvBridgeApi): UpdateState {
   }, [bridge]);
 
   const install = useCallback(() => {
-    bridge.update.install().catch(() => setStatus('error'));
+    setInstallError(null);
+    bridge.update
+      .install()
+      .catch((error: unknown) => {
+        // Preserva o motivo real da rejeição: quando não há `event.result`
+        // prévio com `error`, o banner exibe esta mensagem em vez de esconder
+        // a falha atrás de um texto genérico.
+        setInstallError(error instanceof Error ? error.message : String(error));
+        setStatus('error');
+      });
   }, [bridge]);
 
   const openReleasePage = useCallback(() => {
@@ -67,5 +86,14 @@ export function useUpdate(bridge: IptvBridgeApi): UpdateState {
     setErrorDismissed(true);
   }, []);
 
-  return { result, status, progressPercent, errorDismissed, install, openReleasePage, dismissError };
+  return {
+    result,
+    status,
+    progressPercent,
+    installError,
+    errorDismissed,
+    install,
+    openReleasePage,
+    dismissError,
+  };
 }
