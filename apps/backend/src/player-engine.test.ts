@@ -1058,9 +1058,7 @@ describe('MpvPlayerEngine', () => {
     expect(args).toContain('--cache-pause-wait=3');
     expect(args).toContain('--demuxer-max-back-bytes=32MiB');
     expect(args).toContain('--demuxer-readahead-secs=60');
-    expect(args).toContain(
-      '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=4,analyzeduration=10000000',
-    );
+    expect(args).toContain(`--stream-lavf-o=${VOD_STREAM_LAVF_O}`);
     // sem headers no item: UA padrão do libavformat (alguns CDNs rejeitam sem UA)
     expect(args).toContain('--user-agent=Lavf/60.16.100');
     // com headers do item: o UA do item vence, sem duplicar a flag
@@ -1220,6 +1218,39 @@ describe('MpvPlayerEngine', () => {
     lastServer(harness).pushEvent({ event: 'file-loaded' });
     await waitFor(() => harness.engine.getState().status === 'playing');
     expect(harness.engine.getState().reconnectAttempt).toBeNull();
+  });
+
+  it('ao vivo: respawn após morte do processo reaplica stream-lavf-o de live antes do loadfile', async () => {
+    // follow-up t_5a821011 (bug 4): o processo novo nasce só com a linha de
+    // base estática do spawn — attemptReconnect deve reaplicar o
+    // set_property stream-lavf-o por categoria antes do loadfile, senão o
+    // reconnect_at_eof/reconnect_on_network_error se perde no respawn.
+    const harness = await makeHarness({ reconnectBackoffMs: [5, 10, 15] });
+    await harness.engine.play({
+      itemId: 'live-1',
+      title: 'Ao vivo',
+      streamUrl: 'https://a.b/l.ts',
+      category: 'live',
+    });
+    lastServer(harness).pushEvent({ event: 'file-loaded' });
+    await waitFor(() => harness.engine.getState().status === 'playing');
+    harness.playerProcesses[0]!.control.emitClose(1);
+    await waitFor(() => harness.playerProcesses.length === 2);
+    // no servidor do processo novo: set_property stream-lavf-o ANTES do
+    // loadfile, com LIVE_STREAM_LAVF_O (reconnect_at_eof=1 presente)
+    await waitFor(() => {
+      const commands = lastServer(harness).commands;
+      const setIndex = commands.findIndex(
+        (command) => command[0] === 'set_property' && command[1] === 'stream-lavf-o',
+      );
+      const loadIndex = commands.findIndex((command) => command[0] === 'loadfile');
+      return setIndex !== -1 && loadIndex !== -1 && setIndex < loadIndex;
+    });
+    expect(lastServer(harness).commands).toContainEqual([
+      'set_property',
+      'stream-lavf-o',
+      LIVE_STREAM_LAVF_O,
+    ]);
   });
 
   it('guarda defensiva: startPositionSec é ignorada em itens ao vivo', async () => {

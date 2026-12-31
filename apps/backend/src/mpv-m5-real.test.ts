@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { MpvIpcClient } from './mpv-ipc.js';
+import { VOD_STREAM_LAVF_O } from './player-engine.js';
 
 /**
  * Validação real do Marco 5 contra o mpv 0.42 dev bundled (bin/mpv/mpv.exe,
@@ -46,7 +47,8 @@ function productionArgs(pipeName: string, shaderCacheDir: string, logFile: strin
     '--demuxer-max-bytes=150MiB',
     '--demuxer-max-back-bytes=32MiB',
     '--demuxer-readahead-secs=60',
-    '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=4,analyzeduration=10000000',
+    // follow-up t_5a821011: linha de base do spawn = VOD_STREAM_LAVF_O
+    `--stream-lavf-o=${VOD_STREAM_LAVF_O}`,
     // endurecimento (sem config/scripts externos nem bindings de teclado)
     '--no-config',
     '--load-scripts=no',

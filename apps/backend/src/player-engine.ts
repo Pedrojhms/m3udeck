@@ -48,6 +48,20 @@ const LOG_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_BUFFER_THROTTLE_MS = 300;
 
 /**
+ * Opções lavf aplicadas via `set_property stream-lavf-o` antes de cada
+ * `loadfile` em play() (bug 4) — a flag estática do spawn é só a linha de
+ * base; por item a opção certa é esta:
+ * - `live`: reconecta inclusive em EOF limpo (o servidor encerra o .ts após
+ *   ~45 s; sem `reconnect_at_eof` o buffer seca e cai em end-file);
+ * - VOD (`movie`/`series`): mesma string SEM `reconnect_at_eof=1` — em VOD
+ *   o eof é fim real da mídia, não queda de transmissão.
+ */
+export const LIVE_STREAM_LAVF_O =
+  'reconnect=1,reconnect_streamed=1,reconnect_at_eof=1,reconnect_on_network_error=1,reconnect_delay_max=4,analyzeduration=10000000';
+export const VOD_STREAM_LAVF_O =
+  'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=4,analyzeduration=10000000';
+
+/**
  * Args de resiliência validadas no mpv 0.42 bundled (probe t_abf1f2be):
  * probe maior contra TS ao vivo com PPS atrasado, timeout de rede, cache do
  * demuxer e reconexão lavf. `analyzeduration` só existe como opção lavf —
@@ -74,22 +88,12 @@ const RESILIENT_ARGS: readonly string[] = [
   '--demuxer-max-bytes=150MiB',
   '--demuxer-max-back-bytes=32MiB',
   '--demuxer-readahead-secs=60',
-  '--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=4,analyzeduration=10000000',
+  // follow-up t_5a821011: a linha de base do spawn é VOD_STREAM_LAVF_O (antes
+  // divergia dela só por reconnect_on_network_error=1); o valor certo por
+  // item é reaplicado via set_property antes de cada loadfile (play() e
+  // attemptReconnect), então o respawn nunca fica sem reconexão lavf.
+  `--stream-lavf-o=${VOD_STREAM_LAVF_O}`,
 ];
-
-/**
- * Opções lavf aplicadas via `set_property stream-lavf-o` antes de cada
- * `loadfile` em play() (bug 4) — a flag estática do spawn é só a linha de
- * base; por item a opção certa é esta:
- * - `live`: reconecta inclusive em EOF limpo (o servidor encerra o .ts após
- *   ~45 s; sem `reconnect_at_eof` o buffer seca e cai em end-file);
- * - VOD (`movie`/`series`): mesma string SEM `reconnect_at_eof=1` — em VOD
- *   o eof é fim real da mídia, não queda de transmissão.
- */
-export const LIVE_STREAM_LAVF_O =
-  'reconnect=1,reconnect_streamed=1,reconnect_at_eof=1,reconnect_on_network_error=1,reconnect_delay_max=4,analyzeduration=10000000';
-export const VOD_STREAM_LAVF_O =
-  'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=4,analyzeduration=10000000';
 
 /**
  * Mascara URLs, credenciais, caminhos absolutos e tokens longos antes de
@@ -1177,6 +1181,18 @@ export class MpvPlayerEngine implements IPlayerEngine {
       // processo pode ter morrido junto com o stream: respawna se preciso
       const proc =
         this.running !== null ? this.running : await this.ensureProcess(this.currentHeaders);
+      // follow-up t_5a821011 (bug 4): o respawn nasce só com a linha de base
+      // estática do spawn — reaplica o set_property stream-lavf-o por
+      // categoria antes do loadfile, igual a play(). Mesma falha não fatal:
+      // sem reconnect_at_eof/reconnect_on_network_error o loop de reconexão
+      // em ~1:10 voltaria após um crash em canal ao vivo.
+      await proc.client
+        .send([
+          'set_property',
+          'stream-lavf-o',
+          this.currentCategory === 'live' ? LIVE_STREAM_LAVF_O : VOD_STREAM_LAVF_O,
+        ])
+        .catch(() => undefined);
       await proc.client.send(['loadfile', this.currentUrl, 'replace']);
     } catch {
       // falha transitória: agenda a próxima tentativa (ou o erro final)
