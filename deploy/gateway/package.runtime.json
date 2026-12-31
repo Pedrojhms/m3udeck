@@ -1,0 +1,10 @@
+{
+  "name": "m3udeck-gateway-runtime",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Dependências de produção da imagem do gateway (apenas express; os packages @m3udeck/* entram via dist compilado).",
+  "type": "module",
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}

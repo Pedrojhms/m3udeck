@@ -1,0 +1,16 @@
+# Contexto de build enxuto: só manifests + fontes dos packages são necessários
+# para o build do gateway (contracts → core → gateway).
+.git
+.github
+**/node_modules
+**/dist
+release/
+release-app/
+channels/
+docs/
+resources/
+bin/
+scripts/
+electron-builder.yml
+apps/backend/dist
+apps/frontend/dist

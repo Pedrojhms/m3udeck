@@ -1,0 +1,33 @@
+# Stack de produção do gateway M3UDeck (VM m3udeck-gateway, /opt/m3udeck).
+# Gateway só na rede interna (expose); o Caddy é o único ponto público (80/443).
+services:
+  gateway:
+    image: ghcr.io/pedrojhms/m3udeck-gateway:latest
+    restart: unless-stopped
+    environment:
+      M3UDECK_DATA_DIR: /data
+      M3UDECK_GATEWAY_HOST: 0.0.0.0
+      M3UDECK_GATEWAY_PORT: "8787"
+    volumes:
+      - gateway-data:/data
+    expose:
+      - "8787"
+    mem_limit: 512m
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - gateway
+
+volumes:
+  gateway-data:
+  caddy-data:
+  caddy-config:

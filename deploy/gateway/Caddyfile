@@ -1,0 +1,11 @@
+# Caddyfile do gateway M3UDeck — HTTPS automático (Let's Encrypt) no domínio
+# definido em M3UDECK_DOMAIN (.env). Uploads de playlist até 150 MB em
+# streaming (reverse_proxy não bufferiza o corpo por padrão).
+
+{$M3UDECK_DOMAIN} {
+	request_body {
+		max_size 150MB
+	}
+
+	reverse_proxy gateway:8787
+}
